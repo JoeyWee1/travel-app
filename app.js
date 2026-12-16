@@ -4,7 +4,7 @@ import { readSpreadsheet, splitHeader } from './sheets.js';
 
 // ---------- local storage ----------
 
-const LS = { settings: 'trv.settings', cache: 'trv.cache', pending: 'trv.pending', filters: 'trv.filters', fx: 'trv.fx' };
+const LS = { settings: 'trv.settings', cache: 'trv.cache', pending: 'trv.pending', filters: 'trv.filters', fx: 'trv.fx', loc: 'trv.location' };
 const loadLS = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const saveLS = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
@@ -201,6 +201,43 @@ function renderStatus() {
 
 let maps = [];
 let lastExploreView = null; // keeps the explore map where it was across re-renders
+// ---------- my location (opt-in) ----------
+// Nothing asks for location permission until the user turns this on in Settings.
+// The position stays in this browser; it is never written to GitHub.
+let locOn = loadLS(LS.loc, false);
+let myPos = null;
+let locWatch = null;
+function startLocation() {
+  if (!locOn || locWatch != null) return;
+  if (!navigator.geolocation) { toast('Location is not available in this browser', true); return; }
+  locWatch = navigator.geolocation.watchPosition((p) => {
+    const first = !myPos;
+    myPos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy };
+    drawMyLocation();
+    if (first && view.tab === 'explore' && !document.getElementById('settings-form')) updateLocateButton();
+  }, (e) => {
+    toast(e.code === 1 ? 'Location permission was denied. Allow it in your browser settings, or turn the toggle off.' : `Couldn't get your location: ${e.message}`, true);
+  }, { enableHighAccuracy: true, maximumAge: 30000, timeout: 30000 });
+}
+function stopLocation() {
+  if (locWatch != null && navigator.geolocation) navigator.geolocation.clearWatch(locWatch);
+  locWatch = null; myPos = null;
+  drawMyLocation();
+}
+function drawMyLocation() {
+  for (const m of maps) {
+    if (!m._me) m._me = L.layerGroup().addTo(m);
+    m._me.clearLayers();
+    if (!myPos) continue;
+    L.circle([myPos.lat, myPos.lng], { radius: myPos.acc || 0, color: '#1a73e8', weight: 1, fillOpacity: 0.08, interactive: false }).addTo(m._me);
+    L.circleMarker([myPos.lat, myPos.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#1a73e8', fillOpacity: 1 }).bindTooltip('You are here').addTo(m._me);
+  }
+}
+function updateLocateButton() {
+  const b = document.querySelector('.locate-btn');
+  if (b) b.hidden = !locOn;
+}
+
 function dropMaps() {
   if (explore && explore.map) { try { lastExploreView = { center: explore.map.getCenter(), zoom: explore.map.getZoom() }; } catch { /* not laid out */ } }
   explore = null;
@@ -255,7 +292,7 @@ function renderExplore(main) {
         <h3>Near</h3>
         ${filters.near ? `<div class="inline"><span><b>${esc(filters.near.name)}</b></span><button class="shrink" data-action="clearNear">Clear</button></div>` : `
         <div class="inline"><input id="f-near" placeholder="Place or one of your items" autocomplete="off"><button data-action="setNear">Go</button></div>
-        <div class="row" style="margin-top:6px"><button data-action="nearMe">My location</button><button data-action="nearMapCentre">Map centre</button></div>`}
+        <div class="row" style="margin-top:6px">${locOn ? '<button data-action="nearMe">My location</button>' : ''}<button data-action="nearMapCentre">Map centre</button></div>${locOn ? '' : '<p class="muted small">Turn on “Show my location” in Settings to search near you.</p>'}`}
         ${filters.near ? `
         <div class="inline" style="margin-top:8px"><input id="f-km" type="number" min="0" step="any" placeholder="Within km" value="${esc(filters.withinKm)}"><input id="f-mins" type="number" min="0" step="5" placeholder="Within min" value="${esc(filters.withinMins)}"></div>
         <div class="chips" style="margin-top:8px">${core.MODES.map((m) => `<button class="chip plain ${filters.modes.includes(m) ? 'on' : ''}" data-action="toggleMode" data-mode="${m}">${core.MODE_LABEL[m]}</button>`).join('')}</div>
@@ -301,6 +338,18 @@ function renderExplore(main) {
     },
   });
   new LinesToggle({ position: 'topright' }).addTo(map);
+  const Locate = L.Control.extend({
+    onAdd() {
+      const b = L.DomUtil.create('button', 'lines-toggle locate-btn');
+      b.type = 'button'; b.title = 'Go to my location'; b.hidden = !locOn;
+      b.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="currentColor"/><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><span>Me</span>';
+      L.DomEvent.disableClickPropagation(b);
+      L.DomEvent.on(b, 'click', () => { if (myPos) map.setView([myPos.lat, myPos.lng], Math.max(map.getZoom(), 13)); else toast('Waiting for your location…'); });
+      return b;
+    },
+  });
+  new Locate({ position: 'topright' }).addTo(map);
+  drawMyLocation();
   if (keepView) map.setView(keepView.center, keepView.zoom); else map.setView([30, 10], 2);
   map.on('popupopen', (e) => { e.popup.getElement().querySelectorAll('[data-action]').forEach((b) => b.addEventListener('click', () => map.closePopup())); });
 
@@ -740,6 +789,7 @@ function renderTrip(main) {
   if (withLL.length) {
     const map = L.map('tripmap');
     maps.push(map);
+    setTimeout(drawMyLocation, 0);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
     const pts = [];
     its.forEach((it, i) => {
@@ -887,6 +937,11 @@ function renderSettings(main) {
       <div class="row"><button class="primary" type="submit">Save and connect</button></div>
     </form>
     <section class="card">
+      <h3>Location</h3>
+      <label class="check" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="set-loc" ${locOn ? 'checked' : ''}> Show my location on the map</label>
+      <p class="muted small">Off by default. When you turn it on, your browser asks for location permission. Your position is only used on this device to draw the blue dot and for "near my location" searches; it is never saved to GitHub. Turning this off stops tracking straight away.</p>
+    </section>
+    <section class="card">
       <h3>Sync</h3>
       <p class="muted">${state.items.length} place(s), ${state.trips.length} trip(s). ${pending.length ? `${pending.length} change(s) waiting to be saved.` : 'Everything is saved.'} ${sync.error ? `Last error: ${esc(sync.error)}` : ''}</p>
       <p class="muted small">Exchange rates: ${fx().date ? `${esc(fx().date)}${state.fx.date ? '' : ' (fetched live; the weekly Action will save them)'}` : 'not loaded'}.</p>
@@ -897,6 +952,10 @@ function renderSettings(main) {
       </div>
       ${pending.length ? `<ul class="small">${pending.map((o) => `<li>${esc(core.describeOp(o, state))}</li>`).join('')}</ul>` : ''}
     </section>`;
+  $('#set-loc').addEventListener('change', (e) => {
+    locOn = e.target.checked; saveLS(LS.loc, locOn);
+    if (locOn) { startLocation(); toast('Location on'); } else { stopLocation(); toast('Location off'); }
+  });
   $('#settings-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -929,6 +988,8 @@ const handlers = {
     setNear(place);
   },
   nearMe() {
+    if (!locOn) { toast('Turn on “Show my location” in Settings first', true); return; }
+    if (myPos) { setNear({ name: 'my location', lat: myPos.lat, lng: myPos.lng }); return; }
     if (!navigator.geolocation) { toast('Location is not available in this browser', true); return; }
     navigator.geolocation.getCurrentPosition((p) => setNear({ name: 'my location', lat: p.coords.latitude, lng: p.coords.longitude }), (e) => toast(`Couldn't get your location: ${e.message}`, true), { enableHighAccuracy: false, timeout: 15000 });
   },
@@ -1033,6 +1094,7 @@ function toast(msg, isErr = false) {
 // ---------- start ----------
 
 function start() {
+  startLocation();
   rebuild();
   render();
   doSync();
