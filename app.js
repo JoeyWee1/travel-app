@@ -23,7 +23,7 @@ let pending = loadLS(LS.pending, []);
 let state = core.emptyState();
 let view = { tab: 'explore', trip: null };
 let sync = { busy: false, error: null, last: 0, timer: null };
-const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'train'], sort: '', lines: true };
+const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: true };
 let filters = Object.assign({}, DEFAULT_FILTERS, loadLS(LS.filters, {}));
 let liveFx = loadLS(LS.fx, null);
 
@@ -133,7 +133,8 @@ const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const TYPE_LABEL = { scenic: 'Scenic', curiosity: 'Curiosity', active: 'Active', museum: 'Museum', experience: 'Experience', transport: 'Transport', hotel: 'Hotel', food: 'Food' };
-const MODE_COLOR = { walk: '#666', bus: '#f2a600', train: '#6a4ce2', ferry: '#257de0', car: '#555', plane: '#c8312f', '': '#555' };
+const MODE_COLOR = { walk: '#666', bus: '#f2a600', tram: '#00a888', metro: '#0b5cad', train: '#6a4ce2', funicular: '#ee7fac', cable_car: '#f47230', ferry: '#257de0', car: '#555', plane: '#c8312f', '': '#555' };
+const modeName = (m) => (m ? (core.MODE_LABEL[m] || m).toLowerCase() : '');
 const kmText = (km) => (km == null ? '' : km < 1 ? `${Math.round(km * 1000)} m` : km < 10 ? `${km.toFixed(1)} km` : `${Math.round(km).toLocaleString()} km`);
 const countries = () => [...new Set(state.items.map((x) => x.location.country).filter(Boolean))].sort();
 const currenciesUsed = () => [...new Set(['GBP', 'USD', 'EUR', 'MYR', ...state.items.map((x) => x.cost?.currency).filter(Boolean)])];
@@ -234,7 +235,7 @@ function renderExplore(main) {
         <div class="row" style="margin-top:6px"><button data-action="nearMe">My location</button><button data-action="nearMapCentre">Map centre</button></div>`}
         ${filters.near ? `
         <div class="inline" style="margin-top:8px"><input id="f-km" type="number" min="0" step="any" placeholder="Within km" value="${esc(filters.withinKm)}"><input id="f-mins" type="number" min="0" step="5" placeholder="Within min" value="${esc(filters.withinMins)}"></div>
-        <div class="chips" style="margin-top:8px">${core.MODES.map((m) => `<button class="chip plain ${filters.modes.includes(m) ? 'on' : ''}" data-action="toggleMode" data-mode="${m}">${cap(m)}</button>`).join('')}</div>
+        <div class="chips" style="margin-top:8px">${core.MODES.map((m) => `<button class="chip plain ${filters.modes.includes(m) ? 'on' : ''}" data-action="toggleMode" data-mode="${m}">${core.MODE_LABEL[m]}</button>`).join('')}</div>
         <p class="muted small">Travel times are estimates from distance and typical speeds, plus your own transport links (e.g. a train line you saved).</p>` : ''}
         <h3>Sort</h3>
         <select id="f-sort"><option value="">Best</option>${['name', 'distance', 'time', 'cost'].map((s) => `<option value="${s}" ${filters.sort === s ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select>
@@ -334,7 +335,7 @@ function highlightRoutes(itemId, { fit = false } = {}) {
       const ab = [[seq[i].location.lat, seq[i].location.lng], [seq[i + 1].location.lat, seq[i + 1].location.lng]];
       L.polyline(ab, { color: '#fff', weight: 10, opacity: 0.9, interactive: false }).addTo(highlight);
       L.polyline(ab, { color: MODE_COLOR[rt.mode] || '#555', weight: 6, opacity: 1, dashArray: rt.mode === 'ferry' ? '10 8' : null })
-        .bindTooltip(`${rt.route.name}${rt.mode ? ` (${rt.mode})` : ''}${rt.route.transport.duration_mins ? ` · ${core.formatMins(rt.route.transport.duration_mins)}` : ''}`, { sticky: true }).addTo(highlight);
+        .bindTooltip(`${rt.route.name}${rt.mode ? ` (${modeName(rt.mode)})` : ''}${rt.route.transport.duration_mins ? ` · ${core.formatMins(rt.route.transport.duration_mins)}` : ''}`, { sticky: true }).addTo(highlight);
     }
     for (const st of seq) { stopIds.add(st.id); pts.push([st.location.lat, st.location.lng]); }
   }
@@ -360,11 +361,11 @@ function routesHtml(it) {
   if (it.type !== 'transport') return '';
   const routes = core.routesFor(state, it);
   if (!routes.length) return '';
-  return `<div class="small" style="margin-top:6px">${routes.map((rt) => `<div><b style="display:inline">${esc(rt.route.name)}</b>${rt.mode ? ` (${esc(rt.mode)})` : ''}: ${esc(rt.stops.map((x) => x.name).join(' → ') || 'no stops yet')}${rt.roundTrip ? ' (round trip)' : ''}</div>`).join('')}</div>`;
+  return `<div class="small" style="margin-top:6px">${routes.map((rt) => `<div><b style="display:inline">${esc(rt.route.name)}</b>${rt.mode ? ` (${esc(modeName(rt.mode))})` : ''}: ${esc(rt.stops.map((x) => x.name).join(' → ') || 'no stops yet')}${rt.roundTrip ? ' (round trip)' : ''}</div>`).join('')}</div>`;
 }
 
 function popupHtml(it, r = {}) {
-  const bits = [TYPE_LABEL[it.type], core.describePlace(it), r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} by ${r.mode}` : '', core.describeCost(it)].filter(Boolean);
+  const bits = [TYPE_LABEL[it.type], core.describePlace(it), r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} by ${modeName(r.mode)}` : '', core.describeCost(it)].filter(Boolean);
   return `<b>${esc(it.name)}</b><div class="small muted">${esc(bits.join(' · '))}</div>${routesHtml(it)}${it.description ? `<div class="small" style="margin-top:4px">${esc(it.description.slice(0, 160))}${it.description.length > 160 ? '…' : ''}</div>` : ''}<button class="link" data-action="openItem" data-id="${it.id}">Details</button>`;
 }
 
@@ -385,7 +386,7 @@ function updateResults() {
   }
   if (filters.lines) {
     for (const ln of core.transportLines(state, rows.map((r) => r.item))) {
-      L.polyline([[ln.from.lat, ln.from.lng], [ln.to.lat, ln.to.lng]], { color: MODE_COLOR[ln.mode] || '#555', weight: 3, opacity: 0.75, dashArray: ln.mode === 'ferry' ? '6 6' : ln.mode === 'plane' ? '2 8' : null }).bindTooltip(`${ln.name}${ln.mode ? ` (${ln.mode})` : ''}`).addTo(lines);
+      L.polyline([[ln.from.lat, ln.from.lng], [ln.to.lat, ln.to.lng]], { color: MODE_COLOR[ln.mode] || '#555', weight: 3, opacity: 0.75, dashArray: ln.mode === 'ferry' ? '6 6' : ln.mode === 'plane' ? '2 8' : ln.mode === 'cable_car' ? '1 6' : null }).bindTooltip(`${ln.name}${ln.mode ? ` (${modeName(ln.mode)})` : ''}`).addTo(lines);
     }
   }
   if (filters.near) {
@@ -415,10 +416,10 @@ function updateResults() {
 function resultRow(r) {
   const it = r.item;
   const meta = [core.describePlace(it), core.describeCost(it)].filter(Boolean).join(' · ');
-  const side = [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${r.mode}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
+  const side = [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
   return `<button class="result t-${it.type}" data-action="openItem" data-id="${it.id}">
     ${it.image ? `<img class="thumb" src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${esc(it.name.charAt(0).toUpperCase())}</span>`}
-    <span><span class="title">${esc(it.name)}</span><br><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${it.transport.mode}` : ''}</span>${meta ? `<span class="meta"> · ${esc(meta)}</span>` : ''}
+    <span><span class="title">${esc(it.name)}</span><br><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${modeName(it.transport.mode)}` : ''}</span>${meta ? `<span class="meta"> · ${esc(meta)}</span>` : ''}
       ${it.description ? `<br><span class="meta">${esc(it.description.slice(0, 140))}${it.description.length > 140 ? '…' : ''}</span>` : ''}</span>
     <span class="side">${side.map((x) => (x.startsWith('<') ? x : esc(x))).join('<br>')}</span>
   </button>`;
@@ -438,7 +439,7 @@ function openItem(id) {
   const ll = core.hasCoords(it) ? `${it.location.lat},${it.location.lng}` : null;
   dlg.innerHTML = `<div class="detail t-${it.type}">
     ${it.image ? `<img class="hero-img" src="${esc(it.image)}" alt="" referrerpolicy="no-referrer">` : ''}
-    <div class="row between"><h2 style="margin:0">${esc(it.name)}</h2><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${it.transport.mode}` : ''}</span></div>
+    <div class="row between"><h2 style="margin:0">${esc(it.name)}</h2><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${modeName(it.transport.mode)}` : ''}</span></div>
     ${it.description ? `<p>${esc(it.description)}</p>` : ''}
     <dl>
       ${core.describePlace(it) || it.location.address ? `<dt>Where</dt><dd>${esc([it.location.address, core.describePlace(it)].filter(Boolean).join('\n'))}</dd>` : ''}
@@ -498,7 +499,7 @@ function itemForm(id = null) {
       <label>Opening hours<input name="hours" value="${esc(v.hours)}" placeholder="Mo-Fr 09:00-17:00; Sa 10:00-16:00; Su off" autocomplete="off"><span class="hint">Also "24/7", or seasons like "Jun-Aug Mo-Su 10:00-18:00; Sep-May off". Leave blank if unknown.</span></label>
     </fieldset>
     <fieldset data-transport ${v.type === 'transport' ? '' : 'hidden'}><legend>Transport</legend>
-      <div class="two"><label>Mode<select name="mode"><option value="">Station or stop (no mode)</option>${core.MODES.map((m) => `<option value="${m}" ${v.transport?.mode === m ? 'selected' : ''}>${cap(m)}</option>`).join('')}</select></label>
+      <div class="two"><label>Mode<select name="mode"><option value="">Station or stop (no mode)</option>${core.MODES.map((m) => `<option value="${m}" ${v.transport?.mode === m ? 'selected' : ''}>${core.MODE_LABEL[m]}</option>`).join('')}</select></label>
         <label>Duration, minutes<input name="duration_mins" type="number" min="0" step="1" value="${esc(v.transport?.duration_mins ?? '')}"></label></div>
       <label>Connects to (in order; Ctrl/long-press for several)<select name="connects" multiple>
         <option value="self" ${it && conn.includes(it.id) ? 'selected' : ''}>This item itself (round trip)</option>
