@@ -23,7 +23,7 @@ let pending = loadLS(LS.pending, []);
 let state = core.emptyState();
 let view = { tab: 'explore', trip: null };
 let sync = { busy: false, error: null, last: 0, timer: null };
-const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: true };
+const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: true, noCoords: false };
 let filters = Object.assign({}, DEFAULT_FILTERS, loadLS(LS.filters, {}));
 let liveFx = loadLS(LS.fx, null);
 
@@ -134,6 +134,28 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const TYPE_LABEL = { scenic: 'Scenic', curiosity: 'Curiosity', active: 'Active', museum: 'Museum', experience: 'Experience', transport: 'Transport', hotel: 'Hotel', food: 'Food' };
 const MODE_COLOR = { walk: '#666', bus: '#f2a600', tram: '#00a888', metro: '#0b5cad', train: '#6a4ce2', funicular: '#ee7fac', cable_car: '#f47230', ferry: '#257de0', car: '#555', plane: '#c8312f', '': '#555' };
+// Each mode has its own colour and line pattern; planes are also drawn as arcs.
+const MODE_DASH = { walk: '1 5', bus: '6 4', tram: null, metro: null, train: null, funicular: '2 4', cable_car: '1 6', ferry: '8 6', car: '4 4', plane: '10 8', '': null };
+const MODE_WEIGHT = { metro: 3, train: 3, ferry: 3 };
+const LINE_OPACITY = 0.35; // transport lines stay in the background until a stop is clicked
+function lineStyle(mode, { strong = false } = {}) {
+  const w = MODE_WEIGHT[mode] || 2;
+  return { color: MODE_COLOR[mode] || '#555', weight: strong ? w + 3 : w, opacity: strong ? 1 : LINE_OPACITY, dashArray: MODE_DASH[mode] || null, lineCap: 'round' };
+}
+function linePoints(a, b, mode) {
+  const A = [a.lat, a.lng], B = [b.lat, b.lng];
+  if (mode !== 'plane') return [A, B];
+  const dx = B[1] - A[1], dy = B[0] - A[0];
+  const len = Math.hypot(dx, dy);
+  if (!len) return [A, B];
+  const c = [(A[0] + B[0]) / 2 + (dx / len) * len * 0.18, (A[1] + B[1]) / 2 - (dy / len) * len * 0.18];
+  const pts = [];
+  for (let i = 0; i <= 24; i++) { const t = i / 24, u = 1 - t; pts.push([u * u * A[0] + 2 * u * t * c[0] + t * t * B[0], u * u * A[1] + 2 * u * t * c[1] + t * t * B[1]]); }
+  return pts;
+}
+function linesLegend(modes) {
+  return modes.map((m) => `<span class="line-key"><svg width="30" height="8" aria-hidden="true"><line x1="2" y1="4" x2="28" y2="4" stroke="${MODE_COLOR[m] || '#555'}" stroke-width="${(MODE_WEIGHT[m] || 2) + 1}" stroke-linecap="round" ${MODE_DASH[m] ? `stroke-dasharray="${MODE_DASH[m]}"` : ''}/></svg>${esc(core.MODE_LABEL[m] || modeName(m))}</span>`).join('');
+}
 const modeName = (m) => (m ? (core.MODE_LABEL[m] || m).toLowerCase() : '');
 const kmText = (km) => (km == null ? '' : km < 1 ? `${Math.round(km * 1000)} m` : km < 10 ? `${km.toFixed(1)} km` : `${Math.round(km).toLocaleString()} km`);
 const countries = () => [...new Set(state.items.map((x) => x.location.country).filter(Boolean))].sort();
@@ -226,6 +248,8 @@ function renderExplore(main) {
         <div class="inline"><input id="f-maxcost" type="number" min="0" step="any" inputmode="decimal" placeholder="Max cost" value="${esc(filters.maxCost)}">
           <select id="f-ccy" class="shrink" style="width:90px">${currenciesUsed().map((c) => `<option ${c === filters.costCcy ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
         <label class="check"><input id="f-free" type="checkbox" ${filters.free ? 'checked' : ''}> Free only</label>
+        <h3>Map location</h3>
+        <label class="check"><input id="f-nocoords" type="checkbox" ${filters.noCoords ? 'checked' : ''}> Only places missing coordinates</label>
         <h3>Opening hours</h3>
         <select id="f-open"><option value="any">Any time</option><option value="now" ${filters.open === 'now' ? 'selected' : ''}>Open now</option><option value="at" ${filters.open === 'at' ? 'selected' : ''}>Open at…</option></select>
         <input id="f-openat" type="datetime-local" value="${esc(filters.openAt)}" ${filters.open === 'at' ? '' : 'hidden'} style="margin-top:6px">
@@ -239,12 +263,13 @@ function renderExplore(main) {
         <p class="muted small">Travel times are estimates from distance and typical speeds, plus your own transport links (e.g. a train line you saved).</p>` : ''}
         <h3>Sort</h3>
         <select id="f-sort"><option value="">Best</option>${['name', 'distance', 'time', 'cost'].map((s) => `<option value="${s}" ${filters.sort === s ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select>
-        <label class="check"><input id="f-lines" type="checkbox" ${filters.lines ? 'checked' : ''}> Show transport links on map</label>
+        <label class="check"><input id="f-lines" type="checkbox" ${filters.lines ? 'checked' : ''}> Show transport lines on map</label>
         <div class="row" style="margin-top:12px"><button data-action="resetFilters">Reset filters</button></div>
       </aside>
       <section>
         <div id="map" class="map"></div>
         <div class="legend">${core.TYPES.map((t) => `<span class="typebadge t-${t}">${TYPE_LABEL[t]}</span>`).join('')}</div>
+        <div class="legend lines-legend" id="lines-legend" hidden></div>
         <div class="card results" id="results"></div>
       </section>
     </div>`;
@@ -259,6 +284,21 @@ function renderExplore(main) {
   map.addLayer(markers); map.addLayer(lines); map.addLayer(origin); map.addLayer(highlight);
   explore = { map, markers, lines, origin, highlight, fit: !keepView };
   map.on('popupclose', clearRouteHighlight);
+  const LinesToggle = L.Control.extend({
+    onAdd() {
+      const b = L.DomUtil.create('button', 'lines-toggle');
+      b.type = 'button';
+      b.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 14 Q9 2 16 14" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 2"/><circle cx="2" cy="14" r="2" fill="currentColor"/><circle cx="16" cy="14" r="2" fill="currentColor"/></svg><span>Lines</span>';
+      L.DomEvent.disableClickPropagation(b);
+      L.DomEvent.on(b, 'click', () => {
+        filters.lines = !filters.lines; saveLS(LS.filters, filters);
+        const cb = document.getElementById('f-lines'); if (cb) cb.checked = filters.lines;
+        updateResults();
+      });
+      return b;
+    },
+  });
+  new LinesToggle({ position: 'topright' }).addTo(map);
   if (keepView) map.setView(keepView.center, keepView.zoom); else map.setView([30, 10], 2);
   map.on('popupopen', (e) => { e.popup.getElement().querySelectorAll('[data-action]').forEach((b) => b.addEventListener('click', () => map.closePopup())); });
 
@@ -272,6 +312,7 @@ function renderExplore(main) {
   onInput('f-maxcost', 'maxCost');
   onInput('f-ccy', 'costCcy');
   onInput('f-free', 'free', (el) => el.checked);
+  onInput('f-nocoords', 'noCoords', (el) => el.checked);
   onInput('f-km', 'withinKm');
   onInput('f-mins', 'withinMins');
   onInput('f-sort', 'sort');
@@ -303,7 +344,7 @@ function currentSearch() {
   };
   if (filters.open === 'now') f.openAt = core.whenFromDate(new Date());
   if (filters.open === 'at' && filters.openAt) f.openAt = core.whenFromDate(new Date(filters.openAt));
-  if (filters.near) {
+  if (filters.near && !filters.noCoords) {
     f.near = filters.near;
     if (filters.withinKm) f.withinKm = filters.withinKm;
     if (filters.withinMins) f.withinMins = filters.withinMins;
@@ -326,15 +367,15 @@ function highlightRoutes(itemId, { fit = false } = {}) {
   if (!it) return;
   const routes = core.routesFor(state, it);
   const { highlight, lines, map } = explore;
-  lines.eachLayer((l) => l.setStyle({ opacity: 0.15 }));
+  lines.eachLayer((l) => l.setStyle({ opacity: 0.12 }));
   const pts = [];
   const stopIds = new Set();
   for (const rt of routes) {
     const seq = rt.stops.filter(core.hasCoords);
     for (let i = 0; i < seq.length - 1; i++) {
-      const ab = [[seq[i].location.lat, seq[i].location.lng], [seq[i + 1].location.lat, seq[i + 1].location.lng]];
-      L.polyline(ab, { color: '#fff', weight: 10, opacity: 0.9, interactive: false }).addTo(highlight);
-      L.polyline(ab, { color: MODE_COLOR[rt.mode] || '#555', weight: 6, opacity: 1, dashArray: rt.mode === 'ferry' ? '10 8' : null })
+      const pl = linePoints(seq[i].location, seq[i + 1].location, rt.mode);
+      L.polyline(pl, { color: '#fff', weight: (MODE_WEIGHT[rt.mode] || 2) + 7, opacity: 0.9, interactive: false }).addTo(highlight);
+      L.polyline(pl, lineStyle(rt.mode, { strong: true }))
         .bindTooltip(`${rt.route.name}${rt.mode ? ` (${modeName(rt.mode)})` : ''}${rt.route.transport.duration_mins ? ` · ${core.formatMins(rt.route.transport.duration_mins)}` : ''}`, { sticky: true }).addTo(highlight);
     }
     for (const st of seq) { stopIds.add(st.id); pts.push([st.location.lat, st.location.lng]); }
@@ -354,7 +395,7 @@ function highlightRoutes(itemId, { fit = false } = {}) {
 function clearRouteHighlight() {
   if (!explore || !explore.highlight) return;
   explore.highlight.clearLayers();
-  explore.lines.eachLayer((l) => l.setStyle({ opacity: 0.75 }));
+  explore.lines.eachLayer((l) => l.setStyle({ opacity: LINE_OPACITY }));
 }
 
 function routesHtml(it) {
@@ -373,6 +414,7 @@ function updateResults() {
   if (!explore) return;
   let rows;
   try { rows = core.search(state, currentSearch()); } catch (e) { toast(e.message, true); rows = []; }
+  if (filters.noCoords) rows = rows.filter((r) => !core.hasCoords(r.item));
   const { map, markers, lines, origin } = explore;
   markers.clearLayers(); lines.clearLayers(); origin.clearLayers();
   const pts = [];
@@ -384,11 +426,17 @@ function updateResults() {
     if (r.item.type === 'transport') mk.on('popupopen', () => highlightRoutes(r.item.id));
     markers.addLayer(mk);
   }
+  const shownModes = new Set();
   if (filters.lines) {
     for (const ln of core.transportLines(state, rows.map((r) => r.item))) {
-      L.polyline([[ln.from.lat, ln.from.lng], [ln.to.lat, ln.to.lng]], { color: MODE_COLOR[ln.mode] || '#555', weight: 3, opacity: 0.75, dashArray: ln.mode === 'ferry' ? '6 6' : ln.mode === 'plane' ? '2 8' : ln.mode === 'cable_car' ? '1 6' : null }).bindTooltip(`${ln.name}${ln.mode ? ` (${modeName(ln.mode)})` : ''}`).addTo(lines);
+      shownModes.add(ln.mode || '');
+      L.polyline(linePoints(ln.from, ln.to, ln.mode), lineStyle(ln.mode)).bindTooltip(`${ln.name}${ln.mode ? ` (${modeName(ln.mode)})` : ''}`, { sticky: true }).addTo(lines);
     }
   }
+  const lg = document.getElementById('lines-legend');
+  if (lg) { lg.innerHTML = linesLegend([...shownModes].filter(Boolean)); lg.hidden = !shownModes.size; }
+  const tb = document.querySelector('.lines-toggle');
+  if (tb) { tb.classList.toggle('on', !!filters.lines); tb.title = filters.lines ? 'Hide transport lines' : 'Show transport lines'; }
   if (filters.near) {
     const c = [filters.near.lat, filters.near.lng];
     L.marker(c, { icon: L.divIcon({ className: '', html: '<div class="origin-pin"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }), title: filters.near.name }).addTo(origin);
@@ -406,7 +454,8 @@ function updateResults() {
   const fxNote = filters.maxCost !== '' && !fx().date ? '<p class="muted small">Exchange rates not loaded yet, so items priced in other currencies are kept as unknown cost.</p>' : '';
   $('#results').innerHTML = `
     <div class="row between"><h3>${rows.length} ${rows.length === 1 ? 'place' : 'places'}${filters.near ? ` near ${esc(filters.near.name)}` : ''}</h3>
-      ${noCoords && !filters.near ? `<span class="muted small">${noCoords} not on the map (no coordinates)</span>` : ''}</div>
+      ${filters.noCoords ? `<button class="link small" data-action="toggleNoCoords">Show all places</button>` : noCoords && !filters.near ? `<button class="link small" data-action="toggleNoCoords">${noCoords} not on the map: show them</button>` : ''}</div>
+    ${filters.noCoords ? `<p class="muted small">${rows.length ? 'These places have no map pin yet. Click one to edit it, then use “Find on map” or type the latitude and longitude.' : 'Every place has a map pin.'}</p>` : ''}
     ${fxNote}
     ${!state.items.length ? '<p class="muted">Nothing saved yet. Add a place with the + button, import a spreadsheet, or ask Jeeves to add one.</p>' : ''}
     ${shown.map((r) => resultRow(r)).join('')}
@@ -417,7 +466,8 @@ function resultRow(r) {
   const it = r.item;
   const meta = [core.describePlace(it), core.describeCost(it)].filter(Boolean).join(' · ');
   const side = [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
-  return `<button class="result t-${it.type}" data-action="openItem" data-id="${it.id}">
+  if (filters.noCoords && !core.hasCoords(it)) side.push('<span class="pos">Set location →</span>');
+  return `<button class="result t-${it.type}" data-action="${filters.noCoords ? 'editItem' : 'openItem'}" data-id="${it.id}">
     ${it.image ? `<img class="thumb" src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${esc(it.name.charAt(0).toUpperCase())}</span>`}
     <span><span class="title">${esc(it.name)}</span><br><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${modeName(it.transport.mode)}` : ''}</span>${meta ? `<span class="meta"> · ${esc(meta)}</span>` : ''}
       ${it.description ? `<br><span class="meta">${esc(it.description.slice(0, 140))}${it.description.length > 140 ? '…' : ''}</span>` : ''}</span>
@@ -671,7 +721,7 @@ function renderTrip(main) {
       L.marker(ll, { icon: pinIcon(it.type, String(i + 1)), title: it.name }).bindPopup(popupHtml(it)).addTo(map);
     });
     if (pts.length > 1) L.polyline(pts, { color: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(), weight: 3, opacity: 0.7, dashArray: '8 6' }).addTo(map);
-    for (const ln of core.transportLines(state, its)) L.polyline([[ln.from.lat, ln.from.lng], [ln.to.lat, ln.to.lng]], { color: MODE_COLOR[ln.mode] || '#555', weight: 3, opacity: 0.6 }).bindTooltip(ln.name).addTo(map);
+    for (const ln of core.transportLines(state, its)) L.polyline(linePoints(ln.from, ln.to, ln.mode), { ...lineStyle(ln.mode), opacity: 0.6 }).bindTooltip(ln.name, { sticky: true }).addTo(map);
     if (pts.length === 1) map.setView(pts[0], 12); else map.fitBounds(pts, { padding: [30, 30], maxZoom: 14 });
     map.on('popupopen', (e) => { e.popup.getElement().querySelectorAll('[data-action]').forEach((b) => b.addEventListener('click', () => map.closePopup())); });
   }
@@ -879,6 +929,7 @@ document.addEventListener('click', (e) => {
       case 'clearNear': filters.near = null; filters.withinKm = ''; filters.withinMins = ''; saveLS(LS.filters, filters); fitNext = true; render(); break;
       case 'resetFilters': filters = { ...DEFAULT_FILTERS }; saveLS(LS.filters, filters); fitNext = true; render(); break;
       case 'openItem': openItem(id); break;
+      case 'toggleNoCoords': filters.noCoords = !filters.noCoords; saveLS(LS.filters, filters); render(); break;
       case 'addItem': itemForm(); break;
       case 'editItem': itemForm(id); break;
       case 'deleteItem': {
