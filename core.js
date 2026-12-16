@@ -7,6 +7,7 @@
 //   items.json  {items: [Item]}
 //   trips.json  {trips: [Trip]}
 //   fx.json     {date, base:'USD', rates:{USD:1, GBP:..}}  (optional, refreshed by the dashboard/CLI)
+//   proposals.json {proposals: [Proposal]}  (optional; places sent by the Chrome extension, waiting for approval)
 //
 // Item: {
 //   id, name, type, description, note, link, image, tags: [],
@@ -17,6 +18,8 @@
 //   created, updated, source
 // }
 // Trip: { id, name, note, start, end, items: [itemId], created, updated }
+// Proposal: { id, created, query, source: {url, title, context}, item: {loose item fields},
+//   candidates: [{label, country, region, address, lat, lng, osm}] }
 
 export const TYPES = ['scenic', 'curiosity', 'active', 'museum', 'experience', 'transport', 'hotel', 'food'];
 export const MODES = ['walk', 'bus', 'tram', 'metro', 'train', 'funicular', 'cable_car', 'ferry', 'car', 'plane'];
@@ -132,7 +135,7 @@ export function guessMode(word) {
 // ---------- state <-> files ----------
 
 export function emptyState() {
-  return { items: [], trips: [], fx: { date: null, base: 'USD', rates: { USD: 1 } } };
+  return { items: [], trips: [], proposals: [], fx: { date: null, base: 'USD', rates: { USD: 1 } } };
 }
 
 export function stateFromFiles(files) {
@@ -143,6 +146,8 @@ export function stateFromFiles(files) {
   };
   s.items = j('items.json', { items: [] }).items || [];
   s.trips = j('trips.json', { trips: [] }).trips || [];
+  s.proposals = j('proposals.json', { proposals: [] }).proposals || [];
+  s.hasProposalsFile = files['proposals.json'] != null;
   s.fx = Object.assign(emptyState().fx, j('fx.json', {}));
   return s;
 }
@@ -151,6 +156,8 @@ const stringify = (v) => JSON.stringify(v, null, 2) + '\n';
 
 export function filesFromState(s, { includeFx = false } = {}) {
   const out = { 'items.json': stringify({ items: s.items }), 'trips.json': stringify({ trips: s.trips }) };
+  // Only written once it exists (the extension creates it), so other saves never touch it.
+  if (s.hasProposalsFile || s.proposals.length) out['proposals.json'] = stringify({ proposals: s.proposals });
   if (includeFx) out['fx.json'] = stringify(s.fx);
   return out;
 }
@@ -340,6 +347,24 @@ export function applyOp(s, o) {
       }
       return added;
     }
+    case 'approveProposal': {
+      // Adds the (possibly edited) item and removes the proposal, in one commit.
+      const p = s.proposals.find((x) => x.id === o.ref);
+      const id = o.item.id || (o.item.id = uid('it_'));
+      let it = s.items.find((x) => x.id === id);
+      if (!it) {
+        if (!p) fail('that proposal is gone (approved or dismissed on another device)');
+        it = cleanItem(o.item, null, s);
+        it.created = now; it.updated = now; it.source = o.source || 'extension';
+        s.items.push(it);
+      }
+      s.proposals = s.proposals.filter((x) => x.id !== o.ref);
+      return it;
+    }
+    case 'dismissProposal': {
+      s.proposals = s.proposals.filter((x) => x.id !== o.ref);
+      return;
+    }
     case 'addTrip': {
       if (s.trips.some((x) => x.id === o.id)) return;
       const name = text(o.name, 200);
@@ -408,6 +433,8 @@ export function describeOp(o, s = null) {
     case 'removeFromTrip': return `Remove "${name(o.item, findItem)}" from trip "${name(o.trip, findTrip)}"`;
     case 'moveInTrip': return `Reorder trip "${name(o.trip, findTrip)}"`;
     case 'setFx': return `Update exchange rates ${o.fx.date}`;
+    case 'approveProposal': return `Approve proposal "${o.item.name}"`;
+    case 'dismissProposal': return `Dismiss proposal${o.name ? ` "${o.name}"` : ''}`;
     default: return o.op;
   }
 }

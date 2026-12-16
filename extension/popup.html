@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="ui.css"><style>body { width: 330px; }</style></head>
+<body>
+  <h1>Propose a place</h1>
+  <form id="f">
+    <label>Place name<input name="query" id="query" required autocomplete="off" placeholder="Highlight one on the page, or type it"></label>
+    <label>Near (optional)<input name="hint" id="hint" autocomplete="off" placeholder="e.g. Kyoto, Japan"></label>
+    <div class="row"><button class="primary" type="submit" id="go">Propose</button><span id="msg" class="small"></span></div>
+  </form>
+  <p class="small muted">Tip: highlight a name on any page, then right-click → <b>Propose for Jeeves Travel</b>, or press <b>Alt+Shift+P</b>.</p>
+  <h2>Recent</h2>
+  <ul class="log" id="log"></ul>
+  <div class="row" style="margin-top:12px"><a href="#" id="open">Review proposals</a><span class="muted">·</span><a href="#" id="settings">Settings</a></div>
+  <script type="module" src="popup.js"></script>
+</body></html>

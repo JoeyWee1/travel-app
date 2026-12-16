@@ -18,6 +18,9 @@ change is a commit to the data repo so all devices (and Jeeves on OpenClaw) stay
   matching; missing coordinates can be looked up. After import the data is stored in the
   data repo's own JSON format.
 - **Add / edit**: all item fields, "Find on map" lookup, transport mode and links.
+- **Proposals**: places sent from the Chrome extension in [`extension/`](extension/README.md).
+  Highlight a place name on any page, right-click → Propose; it arrives here looked up and
+  filled in (location, type, description, photo, hours). Approve, edit and approve, or dismiss.
 
 See [SETUP.md](SETUP.md) for the steps to turn it on.
 

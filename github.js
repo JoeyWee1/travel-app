@@ -4,7 +4,7 @@
 const API = 'https://api.github.com';
 
 export class GitHubStore {
-  constructor({ owner, repo, branch = 'main', token, pattern = /^(items|trips|fx)\.json$/ }) {
+  constructor({ owner, repo, branch = 'main', token, pattern = /^(items|trips|fx|proposals)\.json$/ }) {
     this.pattern = pattern;
     this.owner = owner;
     this.repo = repo;

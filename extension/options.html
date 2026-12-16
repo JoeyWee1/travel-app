@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Jeeves Travel extension settings</title><link rel="stylesheet" href="ui.css"><style>body { max-width: 520px; margin: 20px auto; }</style></head>
+<body>
+  <h1>Jeeves Travel: propose a place</h1>
+  <p class="muted">Proposals are saved to <code>proposals.json</code> in your travel-data repo. Approve or dismiss them in the dashboard's <b>Proposals</b> tab.</p>
+  <form id="f">
+    <label>GitHub username<input name="owner" required autocomplete="off"></label>
+    <label>Data repo<input name="repo" required autocomplete="off"></label>
+    <label>Branch<input name="branch" required autocomplete="off"></label>
+    <label>Access token<input name="token" type="password" required autocomplete="off" placeholder="github_pat_…"></label>
+    <p class="small muted">The same fine-grained token the dashboard uses works (travel-data, Contents: Read and write). It stays in this browser's extension storage.</p>
+    <label>Dashboard address<input name="dashboard" type="url" required></label>
+    <div class="row"><button class="primary" type="submit">Save and test</button><span id="msg" class="small"></span></div>
+  </form>
+  <h2>How to use it</h2>
+  <ol class="small">
+    <li>Highlight a place name on any web page.</li>
+    <li>Right-click → <b>Propose “…” for Jeeves Travel</b>, or press <b>Alt+Shift+P</b> (change it at <code>chrome://extensions/shortcuts</code>).</li>
+    <li>It is looked up on OpenStreetMap and Wikipedia (place, coordinates, type, opening hours, description, photo) and added to Proposals.</li>
+    <li>Open the dashboard's <b>Proposals</b> tab to check, edit, approve or dismiss each one.</li>
+  </ol>
+  <script type="module" src="options.js"></script>
+</body></html>

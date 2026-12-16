@@ -21,7 +21,7 @@ let settings = Object.assign({ owner: '', repo: 'travel-data', branch: 'main', t
 let remote = loadLS(LS.cache, null);
 let pending = loadLS(LS.pending, []);
 let state = core.emptyState();
-let view = { tab: 'explore', trip: null };
+let view = { tab: location.hash === '#proposals' ? 'proposals' : 'explore', trip: null };
 let sync = { busy: false, error: null, last: 0, timer: null };
 const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: true, inView: true };
 let filters = Object.assign({}, DEFAULT_FILTERS, loadLS(LS.filters, {}));
@@ -247,8 +247,10 @@ function dropMaps() {
 
 function render() {
   renderStatus();
+  const pc = $('#prop-count');
+  pc.hidden = !state.proposals.length; pc.textContent = state.proposals.length;
   for (const b of document.querySelectorAll('nav [data-tab]')) b.classList.toggle('active', b.dataset.tab === view.tab);
-  $('.fab').hidden = !configured() || view.tab === 'settings' || view.tab === 'import';
+  $('.fab').hidden = !configured() || view.tab === 'settings' || view.tab === 'import' || view.tab === 'proposals';
   const main = $('#main');
   if (!configured() && view.tab !== 'settings') {
     dropMaps();
@@ -259,6 +261,7 @@ function render() {
   dropMaps();
   if (view.tab === 'trips') return view.trip ? renderTrip(main) : renderTrips(main);
   if (view.tab === 'import') return renderImport(main);
+  if (view.tab === 'proposals') return renderProposals(main);
   return renderSettings(main);
 }
 
@@ -597,15 +600,15 @@ function openItem(id) {
 
 // ---------- item form ----------
 
-function itemForm(id = null) {
+function itemForm(id = null, { prefill = null, proposal = null } = {}) {
   const it = id ? itemById(id) : null;
-  const v = it || { name: '', type: filters.types.length === 1 ? filters.types[0] : 'scenic', description: '', note: '', link: '', image: '', tags: [], cost: null, hours: '', location: { country: filters.country || '', region: '', address: '', lat: null, lng: null }, transport: null };
+  const v = it || prefill || { name: '', type: filters.types.length === 1 ? filters.types[0] : 'scenic', description: '', note: '', link: '', image: '', tags: [], cost: null, hours: '', location: { country: filters.country || '', region: '', address: '', lat: null, lng: null }, transport: null };
   const transportItems = state.items.filter((x) => x.type === 'transport' && x.id !== id);
   const conn = v.transport?.connects || [];
   const dlg = $('#dialog');
   dlg.className = 'wide';
   dlg.innerHTML = `<form class="form" novalidate>
-    <h2>${it ? `Edit ${esc(it.name)}` : 'Add a place'}</h2>
+    <h2>${it ? `Edit ${esc(it.name)}` : proposal ? 'Check and approve' : 'Add a place'}</h2>
     <div class="two">
       <label>Name<input name="name" required value="${esc(v.name)}" autocomplete="off"></label>
       <label>Type<select name="type">${core.TYPES.map((t) => `<option value="${t}" ${t === v.type ? 'selected' : ''}>${TYPE_LABEL[t]}</option>`).join('')}</select></label>
@@ -636,7 +639,7 @@ function itemForm(id = null) {
     <div class="two"><label>Link<input name="link" type="url" value="${esc(v.link)}" placeholder="https://…"></label><label>Image URL<input name="image" type="url" value="${esc(v.image)}" placeholder="https://…"></label></div>
     <label>Tags<input name="tags" value="${esc((v.tags || []).join(', '))}" placeholder="rainy day, kids, sunset"></label>
     <p class="error" hidden></p>
-    <div class="row end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">${it ? 'Save' : 'Add'}</button></div>
+    <div class="row end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">${it ? 'Save' : proposal ? 'Approve' : 'Add'}</button></div>
   </form>`;
   const form = dlg.querySelector('form');
   const err = form.querySelector('.error');
@@ -679,10 +682,12 @@ function itemForm(id = null) {
         const dups = core.duplicatesOf(state, draft);
         if (dups.length && !form.dataset.dupOk) {
           form.dataset.dupOk = '1';
-          throw new Error(`You already have "${dups[0].name}"${core.describePlace(dups[0]) ? ` in ${core.describePlace(dups[0])}` : ''}. Press Add again to add it anyway.`);
+          throw new Error(`You already have "${dups[0].name}"${core.describePlace(dups[0]) ? ` in ${core.describePlace(dups[0])}` : ''}. Press ${proposal ? 'Approve' : 'Add'} again to add it anyway.`);
         }
         const newId = core.uid('it_');
-        act(core.makeOp('addItem', { item: { id: newId, ...f, connects: f.connects?.map((x) => (x === 'self' ? newId : x)) }, source: 'dashboard' }));
+        const item = { id: newId, ...f, connects: f.connects?.map((x) => (x === 'self' ? newId : x)) };
+        if (proposal) act(core.makeOp('approveProposal', { ref: proposal, item, source: 'extension' }));
+        else act(core.makeOp('addItem', { item, source: 'dashboard' }));
         toast(core.hasCoords(state.items.find((x) => x.id === newId)) ? 'Added' : 'Added. It has no coordinates, so it is not on the map yet.');
       }
       dlg.close();
@@ -803,6 +808,89 @@ function renderTrip(main) {
     if (pts.length === 1) map.setView(pts[0], 12); else map.fitBounds(pts, { padding: [30, 30], maxZoom: 14 });
     map.on('popupopen', (e) => { e.popup.getElement().querySelectorAll('[data-action]').forEach((b) => b.addEventListener('click', () => map.closePopup())); });
   }
+}
+
+// ---------- proposals (from the Chrome extension) ----------
+
+const propPick = {}; // proposal id -> chosen candidate index (until approved)
+
+// The proposal as item fields, with the chosen candidate's location, ready for the form or
+// for approving as it is. Opening hours the dashboard can't read move into the note.
+function proposalFields(p) {
+  const f = core.cloneState(p.item || {});
+  f.location = Object.assign({ country: '', region: '', address: '', lat: null, lng: null }, f.location || {});
+  const c = propPick[p.id] != null ? p.candidates?.[propPick[p.id]] : null;
+  if (c) f.location = { country: c.country || '', region: c.region || '', address: c.address || '', lat: c.lat, lng: c.lng };
+  if (f.hours && !core.parseHours(f.hours)) {
+    f.note = [f.note, `Opening hours (OpenStreetMap): ${f.hours}`].filter(Boolean).join('\n');
+    f.hours = '';
+  }
+  f.tags = f.tags || [];
+  f.cost = f.cost || null;
+  f.transport = f.type === 'transport' ? Object.assign({ mode: '', connects: [], duration_mins: null }, f.transport || {}) : null;
+  return f;
+}
+
+function proposalDuplicate(p) {
+  if (p.duplicateOf && itemById(p.duplicateOf.id)) return itemById(p.duplicateOf.id);
+  try { return core.duplicatesOf(state, core.cleanItem({ ...proposalFields(p), id: 'x' }))[0] || null; } catch { return null; }
+}
+
+function approveProposal(p) {
+  const f = proposalFields(p);
+  const { transport, ...rest } = f;
+  const item = { id: core.uid('it_'), ...rest, ...(f.type === 'transport' ? { mode: transport.mode, duration_mins: transport.duration_mins } : {}) };
+  act(core.makeOp('approveProposal', { ref: p.id, item, source: 'extension' }));
+}
+
+function renderProposals(main) {
+  const ps = state.proposals.slice().sort((a, b) => String(b.created).localeCompare(String(a.created)));
+  const ready = ps.filter((p) => core.hasCoords(proposalFields(p)) && !proposalDuplicate(p));
+  main.innerHTML = `
+    <div class="row between"><h2>Proposals</h2>${ready.length > 1 ? `<button data-action="approveAllProposals">Approve all ${ready.length} with a location</button>` : ''}</div>
+    ${ps.length ? `${ps.some((p) => core.hasCoords(proposalFields(p))) ? '<div id="propmap" class="map small"></div>' : ''}
+      <section class="proposals">${ps.map(proposalCard).join('')}</section>`
+    : `<section class="card empty"><p>No proposals waiting.</p><p class="muted">Install the <b>Jeeves Travel</b> Chrome extension (in this repo's <code>extension</code> folder), then highlight a place name on any page and right-click → <b>Propose for Jeeves Travel</b>. It is looked up and appears here for you to approve.</p></section>`}`;
+  for (const sel of main.querySelectorAll('select[data-pick]')) {
+    sel.addEventListener('change', () => { propPick[sel.dataset.pick] = Number(sel.value); render(); });
+  }
+  if (!main.querySelector('#propmap')) return;
+  const map = L.map('propmap');
+  maps.push(map);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+  const pts = [];
+  ps.forEach((p, i) => {
+    const f = proposalFields(p);
+    if (!core.hasCoords(f)) return;
+    const ll = [f.location.lat, f.location.lng];
+    pts.push(ll);
+    L.marker(ll, { icon: pinIcon(f.type, String(i + 1)), title: f.name }).on('click', () => document.getElementById(`prop-${p.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })).bindTooltip(esc(f.name)).addTo(map);
+  });
+  if (pts.length === 1) map.setView(pts[0], 12); else map.fitBounds(pts, { padding: [30, 30], maxZoom: 14 });
+}
+
+function proposalCard(p, i) {
+  const f = proposalFields(p);
+  const dup = proposalDuplicate(p);
+  const place = [f.location.region, f.location.country].filter(Boolean).join(', ');
+  const cands = p.candidates || [];
+  const src = p.source || {};
+  return `<article class="card proposal t-${f.type}" id="prop-${esc(p.id)}">
+    ${f.image ? `<img class="thumb" src="${esc(f.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${i + 1}</span>`}
+    <div class="body">
+      <div class="row between"><h3 style="margin:0">${core.hasCoords(f) ? `<span class="muted">${i + 1}.</span> ` : ''}${esc(f.name)}</h3><span class="typebadge">${TYPE_LABEL[f.type] || esc(f.type)}${f.transport?.mode ? ` · ${modeName(f.transport.mode)}` : ''}</span></div>
+      <div class="muted small">${place ? esc(place) : '<span class="neg">Location not found. Use Edit and approve, or pick a match below.</span>'}${f.hours ? ` · ${esc(f.hours)}` : ''}${f.cost && f.cost.amount === 0 ? ' · free' : ''}</div>
+      ${f.description ? `<p class="small">${esc(f.description.slice(0, 280))}${f.description.length > 280 ? '…' : ''}</p>` : ''}
+      ${dup ? `<p class="small neg">You already have <button class="link" data-action="openItem" data-id="${dup.id}">${esc(dup.name)}</button>${core.describePlace(dup) ? ` in ${esc(core.describePlace(dup))}` : ''}.</p>` : ''}
+      ${cands.length > 1 ? `<label class="small muted pick">Not the right place? <select data-pick="${esc(p.id)}">${cands.map((c, ci) => `<option value="${ci}" ${(propPick[p.id] ?? 0) === ci ? 'selected' : ''}>${esc(c.address)}${c.osm ? ` (${esc(c.osm.replace('/', ': ').replace(/_/g, ' '))})` : ''}</option>`).join('')}</select></label>` : ''}
+      <p class="small muted">${src.url ? `Spotted on <a href="${esc(src.url)}" target="_blank" rel="noopener noreferrer">${esc(src.title || src.url)}</a>` : 'Proposed'} · ${esc(String(p.created || '').slice(0, 10))}${f.link && f.link !== src.url ? ` · <a href="${esc(f.link)}" target="_blank" rel="noopener noreferrer">link</a>` : ''}</p>
+      <div class="row wrap" style="margin:0">
+        <button class="primary" data-action="approveProposal" data-id="${esc(p.id)}">Approve</button>
+        <button data-action="editProposal" data-id="${esc(p.id)}">Edit and approve</button>
+        <button class="danger" data-action="dismissProposal" data-id="${esc(p.id)}">Dismiss</button>
+      </div>
+    </div>
+  </article>`;
 }
 
 // ---------- import ----------
@@ -1014,7 +1102,10 @@ document.addEventListener('click', (e) => {
   const id = b.dataset.id;
   try {
     switch (a) {
-      case 'tab': view = { tab: b.dataset.tab, trip: null }; render(); window.scrollTo(0, 0); break;
+      case 'tab':
+        view = { tab: b.dataset.tab, trip: null };
+        if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+        render(); window.scrollTo(0, 0); break;
       case 'toggleType': {
         const t = b.dataset.type;
         filters.types = filters.types.includes(t) ? filters.types.filter((x) => x !== t) : [...filters.types, t];
@@ -1067,6 +1158,33 @@ document.addEventListener('click', (e) => {
       case 'back': view.trip = null; render(); break;
       case 'moveTrip': act(core.makeOp('moveInTrip', { trip: view.trip, item: id, by: Number(b.dataset.by) })); break;
       case 'removeFromTrip': act(core.makeOp('removeFromTrip', { trip: view.trip, item: id })); break;
+      case 'approveProposal': {
+        const p = state.proposals.find((x) => x.id === id);
+        if (!p) break;
+        const dup = proposalDuplicate(p);
+        if (dup && !confirm(`You already have "${dup.name}". Add "${p.item.name}" anyway?`)) break;
+        approveProposal(p);
+        toast(core.hasCoords(proposalFields(p)) ? `Added ${p.item.name}` : `Added ${p.item.name}. It has no coordinates, so it is not on the map yet.`);
+        break;
+      }
+      case 'editProposal': {
+        const p = state.proposals.find((x) => x.id === id);
+        if (p) itemForm(null, { prefill: proposalFields(p), proposal: p.id });
+        break;
+      }
+      case 'dismissProposal': {
+        const p = state.proposals.find((x) => x.id === id);
+        if (p) { act(core.makeOp('dismissProposal', { ref: p.id, name: p.item?.name })); toast(`Dismissed ${p.item?.name || ''}`); }
+        break;
+      }
+      case 'approveAllProposals': {
+        const ready = state.proposals.filter((p) => core.hasCoords(proposalFields(p)) && !proposalDuplicate(p));
+        if (!confirm(`Add all ${ready.length} proposals that have a location? Duplicates and ones without a location stay here.`)) break;
+        let n = 0;
+        for (const p of ready) { try { approveProposal(p); n++; } catch (e) { toast(`${p.item.name}: ${e.message}`, true); } }
+        toast(`Added ${n}`);
+        break;
+      }
       case 'cancelImport': imp = null; render(); break;
       case 'runImport': runImport(); break;
       case 'pull': doSync(); break;
@@ -1113,5 +1231,6 @@ function start() {
   doSync();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
+window.addEventListener('hashchange', () => { if (location.hash === '#proposals') { view = { tab: 'proposals', trip: null }; render(); } });
 // Leaflet loads with `defer`, which runs before this module.
 if (window.L) start(); else window.addEventListener('DOMContentLoaded', start);
