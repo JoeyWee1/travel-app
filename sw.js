@@ -1,6 +1,6 @@
 // Caches the app itself so it opens offline. Data always comes from GitHub, and map tiles
 // from OpenStreetMap; neither is cached here.
-const CACHE = 'travel-v8';
+const CACHE = 'travel-v9';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'core.js', 'github.js', 'sheets.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'vendor/markercluster/leaflet.markercluster.js', 'vendor/markercluster/MarkerCluster.css', 'vendor/markercluster/MarkerCluster.Default.css'];
 
