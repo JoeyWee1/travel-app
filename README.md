@@ -1,2 +1,26 @@
-# travel-app
-Jeeves travel dashboard (code only)
+# Jeeves Travel
+
+A map dashboard for places to see and do. Your data lives in a separate private repo,
+[travel-data](https://github.com/JoeyWee1/travel-data); this repo is code only, served by
+GitHub Pages at **https://joeywee1.github.io/travel-app/**. It works the same way as the
+expenses app: vanilla JS, no build step, installable on Android and the PC, and every
+change is a commit to the data repo so all devices (and Jeeves on OpenClaw) stay in step.
+
+- **Explore**: every place on an OpenStreetMap map, from world view down to street level,
+  coloured by type, with transport links drawn between stations. Search by words, filter by
+  type, country, cost (converted between currencies), free only, open now or open at a time.
+  Pick a place, your location or the map centre and filter by distance, or by estimated
+  travel time using the modes you choose (walk, bus, train, ferry, car, plane). Travel times
+  also use your own saved routes (e.g. a Glacier Express linking Chur, St. Moritz and Zermatt).
+- **Trips**: add any place to a trip; each trip gets its own numbered map, ordering, and a
+  link to open the route in Google Maps.
+- **Import**: Excel (.xlsx) or CSV. Columns are matched by heading and you can adjust the
+  matching; missing coordinates can be looked up. After import the data is stored in the
+  data repo's own JSON format.
+- **Add / edit**: all item fields, "Find on map" lookup, transport mode and links.
+
+See [SETUP.md](SETUP.md) for the steps to turn it on.
+
+`core.js` and `sheets.js` are shared with the CLI in travel-data (`tools/core.mjs`,
+`tools/sheets.mjs`). If you change one, copy it to the other. Leaflet and
+Leaflet.markercluster are vendored under `vendor/` (BSD-2 / MIT).

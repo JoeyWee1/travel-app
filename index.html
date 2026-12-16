@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Jeeves Travel</title>
+  <meta name="theme-color" content="#00876c">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="vendor/markercluster/MarkerCluster.css">
+  <link rel="stylesheet" href="vendor/markercluster/MarkerCluster.Default.css">
+  <link rel="stylesheet" href="styles.css">
+  <script src="vendor/leaflet/leaflet.js" defer></script>
+  <script src="vendor/markercluster/leaflet.markercluster.js" defer></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">Travel</div>
+    <nav>
+      <button data-tab="explore">Explore</button>
+      <button data-tab="trips">Trips</button>
+      <button data-tab="import">Import</button>
+      <button data-tab="settings">Settings</button>
+    </nav>
+    <span id="status" class="status" role="status" aria-live="polite"></span>
+  </header>
+  <main id="main"></main>
+  <button class="fab" data-action="addItem" aria-label="Add a place" title="Add a place">+</button>
+  <dialog id="dialog"></dialog>
+  <div id="toasts" aria-live="polite"></div>
+</body>
+</html>
