@@ -23,7 +23,7 @@ let pending = loadLS(LS.pending, []);
 let state = core.emptyState();
 let view = { tab: 'explore', trip: null };
 let sync = { busy: false, error: null, last: 0, timer: null };
-const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: true, noCoords: false };
+const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: true };
 let filters = Object.assign({}, DEFAULT_FILTERS, loadLS(LS.filters, {}));
 let liveFx = loadLS(LS.fx, null);
 
@@ -249,8 +249,6 @@ function renderExplore(main) {
         <div class="inline"><input id="f-maxcost" type="number" min="0" step="any" inputmode="decimal" placeholder="Max cost" value="${esc(filters.maxCost)}">
           <select id="f-ccy" class="shrink" style="width:90px">${currenciesUsed().map((c) => `<option ${c === filters.costCcy ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
         <label class="check"><input id="f-free" type="checkbox" ${filters.free ? 'checked' : ''}> Free only</label>
-        <h3>Map location</h3>
-        <label class="check"><input id="f-nocoords" type="checkbox" ${filters.noCoords ? 'checked' : ''}> Only places missing coordinates</label>
         <h3>Opening hours</h3>
         <select id="f-open"><option value="any">Any time</option><option value="now" ${filters.open === 'now' ? 'selected' : ''}>Open now</option><option value="at" ${filters.open === 'at' ? 'selected' : ''}>Open at…</option></select>
         <input id="f-openat" type="datetime-local" value="${esc(filters.openAt)}" ${filters.open === 'at' ? '' : 'hidden'} style="margin-top:6px">
@@ -318,7 +316,6 @@ function renderExplore(main) {
   onInput('f-maxcost', 'maxCost');
   onInput('f-ccy', 'costCcy');
   onInput('f-free', 'free', (el) => el.checked);
-  onInput('f-nocoords', 'noCoords', (el) => el.checked);
   onInput('f-km', 'withinKm');
   onInput('f-mins', 'withinMins');
   onInput('f-sort', 'sort');
@@ -336,7 +333,7 @@ function renderExplore(main) {
 
 let typingTimer = null;
 function activeFilterCount() {
-  return [filters.q, filters.types.length, filters.country, filters.free, filters.maxCost !== '', filters.open !== 'any', filters.near, filters.noCoords].filter(Boolean).length;
+  return [filters.q, filters.types.length, filters.country, filters.free, filters.maxCost !== '', filters.open !== 'any', filters.near].filter(Boolean).length;
 }
 
 function filtersChanged() {
@@ -354,7 +351,7 @@ function currentSearch() {
   };
   if (filters.open === 'now') f.openAt = core.whenFromDate(new Date());
   if (filters.open === 'at' && filters.openAt) f.openAt = core.whenFromDate(new Date(filters.openAt));
-  if (filters.near && !filters.noCoords) {
+  if (filters.near) {
     f.near = filters.near;
     if (filters.withinKm) f.withinKm = filters.withinKm;
     if (filters.withinMins) f.withinMins = filters.withinMins;
@@ -424,7 +421,6 @@ function updateResults() {
   if (!explore) return;
   let rows;
   try { rows = core.search(state, currentSearch()); } catch (e) { toast(e.message, true); rows = []; }
-  if (filters.noCoords) rows = rows.filter((r) => !core.hasCoords(r.item));
   const { map, markers, lines, origin } = explore;
   markers.clearLayers(); lines.clearLayers(); origin.clearLayers();
   const pts = [];
@@ -468,8 +464,7 @@ function updateResults() {
   const fxNote = filters.maxCost !== '' && !fx().date ? '<p class="muted small">Exchange rates not loaded yet, so items priced in other currencies are kept as unknown cost.</p>' : '';
   $('#results').innerHTML = `
     <div class="row between"><h3>${rows.length} ${rows.length === 1 ? 'place' : 'places'}${filters.near ? ` near ${esc(filters.near.name)}` : ''}</h3>
-      ${filters.noCoords ? `<button class="link small" data-action="toggleNoCoords">Show all places</button>` : noCoords && !filters.near ? `<button class="link small" data-action="toggleNoCoords">${noCoords} not on the map: show them</button>` : ''}</div>
-    ${filters.noCoords ? `<p class="muted small">${rows.length ? 'These places have no map pin yet. Click one to edit it, then use “Find on map” or type the latitude and longitude.' : 'Every place has a map pin.'}</p>` : ''}
+      ${noCoords && !filters.near ? `<button class="link small" data-action="tab" data-tab="import">${noCoords} not on the map: fix in Import</button>` : ''}</div>
     ${fxNote}
     ${!state.items.length ? '<p class="muted">Nothing saved yet. Add a place with the + button, import a spreadsheet, or ask Jeeves to add one.</p>' : ''}
     ${shown.map((r) => resultRow(r)).join('')}
@@ -479,9 +474,8 @@ function updateResults() {
 function resultRow(r) {
   const it = r.item;
   const meta = [core.describePlace(it), core.describeCost(it)].filter(Boolean).join(' · ');
-  const side = [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
-  if (filters.noCoords && !core.hasCoords(it)) side.push('<span class="pos">Set location →</span>');
-  return `<button class="result t-${it.type}" data-action="${filters.noCoords ? 'editItem' : 'openItem'}" data-id="${it.id}">
+  const side = r.fix ? ['<span class="pos">Set location →</span>'] : [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
+  return `<button class="result t-${it.type}" data-action="${r.fix ? 'editItem' : 'openItem'}" data-id="${it.id}">
     ${it.image ? `<img class="thumb" src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${esc(it.name.charAt(0).toUpperCase())}</span>`}
     <span><span class="title">${esc(it.name)}</span><br><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${modeName(it.transport.mode)}` : ''}</span>${meta ? `<span class="meta"> · ${esc(meta)}</span>` : ''}
       ${it.description ? `<br><span class="meta">${esc(it.description.slice(0, 140))}${it.description.length > 140 ? '…' : ''}</span>` : ''}</span>
@@ -745,6 +739,14 @@ function renderTrip(main) {
 
 let imp = null; // { file, book, sheet, headers, body, map, defaultType, currency, geocode }
 
+function missingCoordsHtml() {
+  const miss = state.items.filter((it) => !core.hasCoords(it)).sort((a, b) => a.name.localeCompare(b.name));
+  return `<h2 style="margin-top:22px">Places missing coordinates (${miss.length})</h2>
+    <section class="card results">
+      ${miss.length ? `<p class="muted small">These aren't on the map yet. Click one to edit it, then use “Find on map” or type the latitude and longitude.</p>${miss.map((it) => resultRow({ item: it, fix: true })).join('')}` : '<p class="muted">Every place has a map pin.</p>'}
+    </section>`;
+}
+
 function renderImport(main) {
   if (!imp) {
     main.innerHTML = `
@@ -753,7 +755,8 @@ function renderImport(main) {
         <p>Pick an Excel (.xlsx) or CSV file. Each row becomes a place. Columns are matched by their headings (Name, Type or Category, City, Country, Latitude, Longitude, Price, Currency, Opening hours, Link, Notes…) and you can fix the matching before anything is saved.</p>
         <p class="muted small">Once imported, the places are stored in your travel-data repo in its own format; the spreadsheet isn't needed any more.</p>
         <input type="file" id="imp-file" accept=".xlsx,.csv,.tsv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv">
-      </section>`;
+      </section>
+      ${missingCoordsHtml()}`;
     $('#imp-file').addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
@@ -945,7 +948,6 @@ document.addEventListener('click', (e) => {
       case 'openItem': openItem(id); break;
       case 'openFilters': document.body.classList.add('filters-open'); break;
       case 'closeFilters': document.body.classList.remove('filters-open'); if (explore) setTimeout(() => explore.map.invalidateSize(), 50); break;
-      case 'toggleNoCoords': filters.noCoords = !filters.noCoords; saveLS(LS.filters, filters); render(); break;
       case 'addItem': itemForm(); break;
       case 'editItem': itemForm(id); break;
       case 'deleteItem': {
