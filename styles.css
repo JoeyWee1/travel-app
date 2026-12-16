@@ -191,3 +191,14 @@ a.btn:hover { border-color: var(--text-secondary); }
 }
 @media (max-width: 430px) { header .brand { display: none; } }
 .locate-btn[hidden] { display: none; }
+
+/* proposals from the Chrome extension */
+nav .count { margin-left: 5px; background: var(--accent); color: #fff; border-radius: 999px; font-size: .72rem; padding: 1px 6px; font-weight: 600; }
+nav .count[hidden] { display: none; }
+.proposals { display: grid; gap: 12px; margin-top: 14px; }
+.proposal { display: grid; grid-template-columns: 96px 1fr; gap: 14px; margin: 0; border-left: 4px solid var(--c); }
+.proposal .thumb { width: 96px; height: 96px; border-radius: 8px; object-fit: cover; background: var(--bg); display: flex; align-items: center; justify-content: center; color: var(--c); font-size: 1.6rem; font-weight: 700; }
+.proposal p { margin: 6px 0; }
+.proposal .pick { display: block; margin: 6px 0; }
+.proposal .pick select { width: 100%; font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; margin-top: 3px; }
+@media (max-width: 520px) { .proposal { grid-template-columns: 1fr; } .proposal .thumb { width: 100%; height: 140px; } }
