@@ -23,7 +23,7 @@ let pending = loadLS(LS.pending, []);
 let state = core.emptyState();
 let view = { tab: 'explore', trip: null };
 let sync = { busy: false, error: null, last: 0, timer: null };
-const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: true };
+const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: true, inView: true };
 let filters = Object.assign({}, DEFAULT_FILTERS, loadLS(LS.filters, {}));
 let liveFx = loadLS(LS.fx, null);
 
@@ -283,6 +283,8 @@ function renderExplore(main) {
   const highlight = L.layerGroup();
   map.addLayer(markers); map.addLayer(lines); map.addLayer(origin); map.addLayer(highlight);
   explore = { map, markers, lines, origin, highlight, fit: !keepView };
+  let listTimer;
+  map.on('moveend zoomend', () => { clearTimeout(listTimer); listTimer = setTimeout(renderList, 120); });
   map.on('popupclose', clearRouteHighlight);
   const LinesToggle = L.Control.extend({
     onAdd() {
@@ -455,16 +457,34 @@ function updateResults() {
     else if (pts.length > 1) map.fitBounds(pts, { padding: [30, 30], maxZoom: 15 });
   }
 
-  const noCoords = rows.filter((r) => !core.hasCoords(r.item)).length;
+  explore.rows = rows;
   const fb = document.getElementById('filters-btn');
   if (fb) { const n = activeFilterCount(); fb.textContent = n ? `Filters (${n})` : 'Filters'; fb.classList.toggle('on', n > 0); }
   const fd = document.getElementById('filters-done');
   if (fd) fd.textContent = `Show ${rows.length} ${rows.length === 1 ? 'place' : 'places'}`;
+  renderList();
+}
+
+// The list follows the map: only places inside the current view are listed (unless switched off).
+function renderList() {
+  if (!explore || !explore.rows || !document.getElementById('results')) return;
+  const all = explore.rows;
+  const noCoords = all.filter((r) => !core.hasCoords(r.item)).length;
+  let rows = all;
+  let inView = false;
+  if (filters.inView && explore.map._loaded) {
+    const b = explore.map.getBounds();
+    const inB = (it) => [0, 360, -360].some((d) => b.contains([it.location.lat, it.location.lng + d]));
+    rows = all.filter((r) => core.hasCoords(r.item) && inB(r.item));
+    inView = rows.length < all.length - noCoords;
+  }
   const shown = rows.slice(0, 300);
   const fxNote = filters.maxCost !== '' && !fx().date ? '<p class="muted small">Exchange rates not loaded yet, so items priced in other currencies are kept as unknown cost.</p>' : '';
   $('#results').innerHTML = `
-    <div class="row between"><h3>${rows.length} ${rows.length === 1 ? 'place' : 'places'}${filters.near ? ` near ${esc(filters.near.name)}` : ''}</h3>
-      ${noCoords && !filters.near ? `<button class="link small" data-action="tab" data-tab="import">${noCoords} not on the map: fix in Import</button>` : ''}</div>
+    <div class="row between"><h3>${rows.length} ${rows.length === 1 ? 'place' : 'places'}${filters.near ? ` near ${esc(filters.near.name)}` : ''}${inView ? ` in view <span class="muted small">of ${all.length}</span>` : ''}</h3>
+      <span class="row" style="gap:12px">
+      ${noCoords && !filters.near ? `<button class="link small" data-action="tab" data-tab="import">${noCoords} not on the map: fix in Import</button>` : ''}
+      <label class="check small" style="display:flex;gap:5px;align-items:center;margin:0"><input type="checkbox" id="f-inview" ${filters.inView ? 'checked' : ''}> List only places in map view</label></span></div>
     ${fxNote}
     ${!state.items.length ? '<p class="muted">Nothing saved yet. Add a place with the + button, import a spreadsheet, or ask Jeeves to add one.</p>' : ''}
     ${shown.map((r) => resultRow(r)).join('')}
@@ -890,6 +910,11 @@ function renderSettings(main) {
 }
 
 // ---------- events ----------
+
+document.addEventListener('change', (e) => {
+  if (e.target.id !== 'f-inview') return;
+  filters.inView = e.target.checked; saveLS(LS.filters, filters); renderList();
+});
 
 const handlers = {
   async setNear() {
