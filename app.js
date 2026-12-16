@@ -254,8 +254,10 @@ function renderExplore(main) {
   const markers = L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: 45 });
   const lines = L.layerGroup();
   const origin = L.layerGroup();
-  map.addLayer(markers); map.addLayer(lines); map.addLayer(origin);
-  explore = { map, markers, lines, origin, fit: !keepView };
+  const highlight = L.layerGroup();
+  map.addLayer(markers); map.addLayer(lines); map.addLayer(origin); map.addLayer(highlight);
+  explore = { map, markers, lines, origin, highlight, fit: !keepView };
+  map.on('popupclose', clearRouteHighlight);
   if (keepView) map.setView(keepView.center, keepView.zoom); else map.setView([30, 10], 2);
   map.on('popupopen', (e) => { e.popup.getElement().querySelectorAll('[data-action]').forEach((b) => b.addEventListener('click', () => map.closePopup())); });
 
@@ -314,9 +316,56 @@ function pinIcon(type, label = '') {
   return L.divIcon({ className: '', html: `<div class="pin t-${type}${label ? ' num' : ''}">${label}</div>`, iconSize: [22, 22], iconAnchor: label ? [11, 11] : [2, 22], popupAnchor: [8, -20] });
 }
 
+// Clicking a station or route highlights every route connected to it (whatever the filters),
+// dims the other transport lines, and rings the stops those routes serve.
+function highlightRoutes(itemId, { fit = false } = {}) {
+  if (!explore) return;
+  clearRouteHighlight();
+  const it = itemById(itemId);
+  if (!it) return;
+  const routes = core.routesFor(state, it);
+  const { highlight, lines, map } = explore;
+  lines.eachLayer((l) => l.setStyle({ opacity: 0.15 }));
+  const pts = [];
+  const stopIds = new Set();
+  for (const rt of routes) {
+    const seq = rt.stops.filter(core.hasCoords);
+    for (let i = 0; i < seq.length - 1; i++) {
+      const ab = [[seq[i].location.lat, seq[i].location.lng], [seq[i + 1].location.lat, seq[i + 1].location.lng]];
+      L.polyline(ab, { color: '#fff', weight: 10, opacity: 0.9, interactive: false }).addTo(highlight);
+      L.polyline(ab, { color: MODE_COLOR[rt.mode] || '#555', weight: 6, opacity: 1, dashArray: rt.mode === 'ferry' ? '10 8' : null })
+        .bindTooltip(`${rt.route.name}${rt.mode ? ` (${rt.mode})` : ''}${rt.route.transport.duration_mins ? ` · ${core.formatMins(rt.route.transport.duration_mins)}` : ''}`, { sticky: true }).addTo(highlight);
+    }
+    for (const st of seq) { stopIds.add(st.id); pts.push([st.location.lat, st.location.lng]); }
+  }
+  if (core.hasCoords(it)) { stopIds.add(it.id); pts.push([it.location.lat, it.location.lng]); }
+  for (const id of stopIds) {
+    const st = itemById(id);
+    L.circleMarker([st.location.lat, st.location.lng], { radius: 14, color: id === it.id ? '#111' : '#00876c', weight: 3, fill: false, interactive: false }).addTo(highlight);
+    if (id !== it.id) L.tooltip({ permanent: true, direction: 'right', offset: [12, 0], className: 'stop-label' }).setLatLng([st.location.lat, st.location.lng]).setContent(esc(st.name)).addTo(highlight);
+  }
+  if (fit && pts.length) {
+    if (pts.length === 1) map.setView(pts[0], 13); else map.fitBounds(pts, { padding: [40, 40], maxZoom: 14 });
+  }
+  return routes;
+}
+
+function clearRouteHighlight() {
+  if (!explore || !explore.highlight) return;
+  explore.highlight.clearLayers();
+  explore.lines.eachLayer((l) => l.setStyle({ opacity: 0.75 }));
+}
+
+function routesHtml(it) {
+  if (it.type !== 'transport') return '';
+  const routes = core.routesFor(state, it);
+  if (!routes.length) return '';
+  return `<div class="small" style="margin-top:6px">${routes.map((rt) => `<div><b style="display:inline">${esc(rt.route.name)}</b>${rt.mode ? ` (${esc(rt.mode)})` : ''}: ${esc(rt.stops.map((x) => x.name).join(' → ') || 'no stops yet')}${rt.roundTrip ? ' (round trip)' : ''}</div>`).join('')}</div>`;
+}
+
 function popupHtml(it, r = {}) {
   const bits = [TYPE_LABEL[it.type], core.describePlace(it), r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} by ${r.mode}` : '', core.describeCost(it)].filter(Boolean);
-  return `<b>${esc(it.name)}</b><div class="small muted">${esc(bits.join(' · '))}</div>${it.description ? `<div class="small" style="margin-top:4px">${esc(it.description.slice(0, 160))}${it.description.length > 160 ? '…' : ''}</div>` : ''}<button class="link" data-action="openItem" data-id="${it.id}">Details</button>`;
+  return `<b>${esc(it.name)}</b><div class="small muted">${esc(bits.join(' · '))}</div>${routesHtml(it)}${it.description ? `<div class="small" style="margin-top:4px">${esc(it.description.slice(0, 160))}${it.description.length > 160 ? '…' : ''}</div>` : ''}<button class="link" data-action="openItem" data-id="${it.id}">Details</button>`;
 }
 
 function updateResults() {
@@ -330,7 +379,9 @@ function updateResults() {
     if (!core.hasCoords(r.item)) continue;
     const ll = [r.item.location.lat, r.item.location.lng];
     pts.push(ll);
-    markers.addLayer(L.marker(ll, { icon: pinIcon(r.item.type), title: r.item.name }).bindPopup(popupHtml(r.item, r)));
+    const mk = L.marker(ll, { icon: pinIcon(r.item.type), title: r.item.name }).bindPopup(popupHtml(r.item, r));
+    if (r.item.type === 'transport') mk.on('popupopen', () => highlightRoutes(r.item.id));
+    markers.addLayer(mk);
   }
   if (filters.lines) {
     for (const ln of core.transportLines(state, rows.map((r) => r.item))) {
@@ -404,6 +455,7 @@ function openItem(id) {
     <div class="row wrap">
       <button class="primary" data-action="addToTrip" data-id="${it.id}">Add to trip</button>
       ${ll ? `<button data-action="nearItem" data-id="${it.id}">What's near here</button>` : ''}
+      ${it.type === 'transport' && core.routesFor(state, it).some((rt) => rt.stops.some(core.hasCoords)) ? `<button data-action="showRoutes" data-id="${it.id}">Show routes on map</button>` : ''}
       ${ll ? `<a class="btn" href="https://www.google.com/maps/dir/?api=1&destination=${ll}" target="_blank" rel="noopener noreferrer">Directions</a>` : ''}
       <button data-action="editItem" data-id="${it.id}">Edit</button>
       <button class="danger" data-action="deleteItem" data-id="${it.id}">Delete</button>
@@ -834,6 +886,12 @@ document.addEventListener('click', (e) => {
         break;
       }
       case 'addToTrip': tripPicker(id); break;
+      case 'showRoutes': {
+        $('#dialog').close();
+        if (view.tab !== 'explore') { view = { tab: 'explore', trip: null }; render(); }
+        highlightRoutes(id, { fit: true });
+        break;
+      }
       case 'nearItem': {
         const it = itemById(id);
         $('#dialog').close();
