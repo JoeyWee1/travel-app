@@ -1083,6 +1083,19 @@ document.addEventListener('click', (e) => {
   } catch (err) { toast(err.message, true); }
 });
 
+// Clicking the dimmed area outside a detail card closes it. Forms are left alone so a stray
+// click can't throw away what you typed.
+{
+  const dlg = document.getElementById('dialog');
+  let downOutside = false;
+  const outside = (e) => { const r = dlg.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
+  dlg.addEventListener('pointerdown', (e) => { downOutside = e.target === dlg && outside(e); });
+  dlg.addEventListener('click', (e) => {
+    if (downOutside && e.target === dlg && outside(e) && !dlg.querySelector('form')) dlg.close();
+    downOutside = false;
+  });
+}
+
 function toast(msg, isErr = false) {
   const el = document.createElement('div');
   el.className = `toast ${isErr ? 'err' : ''}`;
