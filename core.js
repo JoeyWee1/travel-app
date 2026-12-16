@@ -672,8 +672,25 @@ export function transportLines(s, items = s.items) {
     if (hasCoords(r) && !seq.includes(r)) seq.unshift(r);
     for (let i = 0; i < seq.length - 1; i++) {
       if (!ids.has(seq[i].id) && !ids.has(seq[i + 1].id) && !ids.has(r.id)) continue;
-      out.push({ from: seq[i].location, to: seq[i + 1].location, mode: t.mode, name: r.name });
+      out.push({ from: seq[i].location, to: seq[i + 1].location, mode: t.mode, name: r.name, route: r.id, fromId: seq[i].id, toId: seq[i + 1].id });
     }
+  }
+  return out;
+}
+
+// Routes an item belongs to: the routes it is (if it links stops), and the routes that stop
+// at it. [{route, mode, stops: [items in order, including the route itself if it has coordinates], roundTrip}]
+export function routesFor(s, itemRef) {
+  const it = typeof itemRef === 'object' ? itemRef : findItem(s, itemRef);
+  const byId = new Map(s.items.map((x) => [x.id, x]));
+  const out = [];
+  for (const r of s.items) {
+    const t = r.transport;
+    if (r.type !== 'transport' || !t || !t.connects.length) continue;
+    if (r.id !== it.id && !t.connects.includes(it.id)) continue;
+    const stops = t.connects.filter((id) => id !== r.id).map((id) => byId.get(id)).filter(Boolean);
+    if (hasCoords(r) && !stops.includes(r)) stops.unshift(r);
+    out.push({ route: r, mode: t.mode, stops, roundTrip: t.connects.includes(r.id) });
   }
   return out;
 }
