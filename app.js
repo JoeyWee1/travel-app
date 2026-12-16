@@ -679,10 +679,11 @@ function itemForm(id = null, { prefill = null, proposal = null } = {}) {
       if (it) act(core.makeOp('updateItem', { ref: it.id, fields: f }));
       else {
         const draft = core.cleanItem({ ...f, connects: undefined }, null, null);
-        const dups = core.duplicatesOf(state, draft);
+        const dups = core.similarItems(state, draft);
         if (dups.length && !form.dataset.dupOk) {
           form.dataset.dupOk = '1';
-          throw new Error(`You already have "${dups[0].name}"${core.describePlace(dups[0]) ? ` in ${core.describePlace(dups[0])}` : ''}. Press ${proposal ? 'Approve' : 'Add'} again to add it anyway.`);
+          const list = dups.slice(0, 3).map(core.describeMatch).join(', ');
+          throw new Error(`${dups[0].match === 'same' ? 'You already have' : 'This looks like'} ${list}. Press ${proposal ? 'Approve' : 'Add'} again to add it anyway.`);
         }
         const newId = core.uid('it_');
         const item = { id: newId, ...f, connects: f.connects?.map((x) => (x === 'self' ? newId : x)) };
@@ -833,7 +834,7 @@ function proposalFields(p) {
 
 function proposalDuplicate(p) {
   if (p.duplicateOf && itemById(p.duplicateOf.id)) return itemById(p.duplicateOf.id);
-  try { return core.duplicatesOf(state, core.cleanItem({ ...proposalFields(p), id: 'x' }))[0] || null; } catch { return null; }
+  try { return core.similarItems(state, core.cleanItem({ ...proposalFields(p), id: 'x' }))[0]?.item || null; } catch { return null; }
 }
 
 function approveProposal(p) {
@@ -881,7 +882,7 @@ function proposalCard(p, i) {
       <div class="row between"><h3 style="margin:0">${core.hasCoords(f) ? `<span class="muted">${i + 1}.</span> ` : ''}${esc(f.name)}</h3><span class="typebadge">${TYPE_LABEL[f.type] || esc(f.type)}${f.transport?.mode ? ` · ${modeName(f.transport.mode)}` : ''}</span></div>
       <div class="muted small">${place ? esc(place) : '<span class="neg">Location not found. Use Edit and approve, or pick a match below.</span>'}${f.hours ? ` · ${esc(f.hours)}` : ''}${f.cost && f.cost.amount === 0 ? ' · free' : ''}</div>
       ${f.description ? `<p class="small">${esc(f.description.slice(0, 280))}${f.description.length > 280 ? '…' : ''}</p>` : ''}
-      ${dup ? `<p class="small neg">You already have <button class="link" data-action="openItem" data-id="${dup.id}">${esc(dup.name)}</button>${core.describePlace(dup) ? ` in ${esc(core.describePlace(dup))}` : ''}.</p>` : ''}
+      ${dup ? `<p class="small neg">You may already have <button class="link" data-action="openItem" data-id="${dup.id}">${esc(dup.name)}</button>${core.describePlace(dup) ? ` in ${esc(core.describePlace(dup))}` : ''}.</p>` : ''}
       ${cands.length > 1 ? `<label class="small muted pick">Not the right place? <select data-pick="${esc(p.id)}">${cands.map((c, ci) => `<option value="${ci}" ${(propPick[p.id] ?? 0) === ci ? 'selected' : ''}>${esc(c.address)}${c.osm ? ` (${esc(c.osm.replace('/', ': ').replace(/_/g, ' '))})` : ''}</option>`).join('')}</select></label>` : ''}
       <p class="small muted">${src.url ? `Spotted on <a href="${esc(src.url)}" target="_blank" rel="noopener noreferrer">${esc(src.title || src.url)}</a>` : 'Proposed'} · ${esc(String(p.created || '').slice(0, 10))}${f.link && f.link !== src.url ? ` · <a href="${esc(f.link)}" target="_blank" rel="noopener noreferrer">link</a>` : ''}</p>
       <div class="row wrap" style="margin:0">
@@ -929,7 +930,12 @@ function renderImport(main) {
     return;
   }
   const { items, problems } = core.rowsToItems(imp.body, imp.map, { defaultType: imp.defaultType, defaultCurrency: imp.currency });
-  const dupNames = new Set(items.filter((r) => core.duplicatesOf(state, core.cleanItem({ ...r, connects: undefined }, null, null)).length).map((r) => r.id));
+  const dupNames = new Set(), similar = new Map();
+  for (const r of items) {
+    let m = [];
+    try { m = core.similarItems(state, core.cleanItem({ ...r, connects: undefined }, null, null)); } catch { /* row problems are listed separately */ }
+    if (m[0]?.match === 'same') dupNames.add(r.id); else if (m.length) similar.set(r.id, m[0]);
+  }
   const fresh = items.filter((r) => !dupNames.has(r.id));
   const noLL = fresh.filter((r) => !(r.lat != null && r.lat !== '')).length;
   const unknownTypes = imp.map.type != null ? [...new Set(imp.body.map((r) => String(r[imp.map.type] ?? '').trim()).filter((x) => x && !core.guessType(x)))] : [];
@@ -948,6 +954,7 @@ function renderImport(main) {
     </section>
     <section class="card">
       <h3>Preview: ${fresh.length} new place(s)${dupNames.size ? `, ${dupNames.size} already saved (skipped)` : ''}</h3>
+      ${similar.size ? `<details open><summary class="neg">${similar.size} new place(s) look like ones you already have. They will still be imported.</summary><ul class="small">${[...similar].slice(0, 30).map(([id, m]) => `<li>${esc(items.find((r) => r.id === id).name)} looks like ${esc(core.describeMatch(m))}</li>`).join('')}</ul></details>` : ''}
       <div class="preview"><table><thead><tr><th>Name</th><th>Type</th><th>Place</th><th>Cost</th><th>Lat, lng</th></tr></thead><tbody>
         ${fresh.slice(0, 50).map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.type)}${r.mode ? ` (${esc(r.mode)})` : ''}</td><td>${esc([r.region, r.country].filter(Boolean).join(', '))}</td><td>${esc(r.cost ?? '')} ${esc(r.currency || '')}</td><td>${r.lat ? `${esc(r.lat)}, ${esc(r.lng)}` : '<span class="muted">none</span>'}</td></tr>`).join('')}
       </tbody></table></div>
@@ -1162,7 +1169,7 @@ document.addEventListener('click', (e) => {
         const p = state.proposals.find((x) => x.id === id);
         if (!p) break;
         const dup = proposalDuplicate(p);
-        if (dup && !confirm(`You already have "${dup.name}". Add "${p.item.name}" anyway?`)) break;
+        if (dup && !confirm(`You may already have "${dup.name}". Add "${p.item.name}" anyway?`)) break;
         approveProposal(p);
         toast(core.hasCoords(proposalFields(p)) ? `Added ${p.item.name}` : `Added ${p.item.name}. It has no coordinates, so it is not on the map yet.`);
         break;
