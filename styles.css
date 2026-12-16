@@ -190,3 +190,4 @@ a.btn:hover { border-color: var(--text-secondary); }
   .leaflet-container { isolation: isolate; }
 }
 @media (max-width: 430px) { header .brand { display: none; } }
+.locate-btn[hidden] { display: none; }
