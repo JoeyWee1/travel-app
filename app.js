@@ -1,0 +1,889 @@
+import * as core from './core.js';
+import { GitHubStore } from './github.js';
+import { readSpreadsheet, splitHeader } from './sheets.js';
+
+// ---------- local storage ----------
+
+const LS = { settings: 'trv.settings', cache: 'trv.cache', pending: 'trv.pending', filters: 'trv.filters', fx: 'trv.fx' };
+const loadLS = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+const saveLS = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+// First run: borrow the GitHub username (and token, if it also covers travel-data) from the
+// expenses app, which lives on the same site.
+function initialSettings() {
+  const own = loadLS(LS.settings, null);
+  if (own) return own;
+  const exp = loadLS('exp.settings', {});
+  return { owner: exp.owner || '', repo: 'travel-data', branch: 'main', token: exp.token || '', borrowed: !!exp.token };
+}
+
+let settings = Object.assign({ owner: '', repo: 'travel-data', branch: 'main', token: '' }, initialSettings());
+let remote = loadLS(LS.cache, null);
+let pending = loadLS(LS.pending, []);
+let state = core.emptyState();
+let view = { tab: 'explore', trip: null };
+let sync = { busy: false, error: null, last: 0, timer: null };
+const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'train'], sort: '', lines: true };
+let filters = Object.assign({}, DEFAULT_FILTERS, loadLS(LS.filters, {}));
+let liveFx = loadLS(LS.fx, null);
+
+const configured = () => settings.owner && settings.repo && settings.token;
+const store = () => new GitHubStore(settings);
+const fx = () => (state.fx && state.fx.date ? state.fx : liveFx || state.fx);
+
+// ---------- state ----------
+
+function rebuild() {
+  const s = remote ? core.stateFromFiles(remote.files) : core.emptyState();
+  const kept = [];
+  for (const o of pending) {
+    try { core.applyOp(s, o); kept.push(o); } catch (e) { toast(`Dropped "${core.describeOp(o)}": ${e.message}`, true); }
+  }
+  if (kept.length !== pending.length) { pending = kept; saveLS(LS.pending, pending); }
+  state = s;
+}
+
+function act(o) {
+  const result = core.applyOp(core.cloneState(state), o); // throws a readable error if invalid
+  pending.push(o);
+  saveLS(LS.pending, pending);
+  rebuild();
+  render();
+  scheduleSync(800);
+  return result;
+}
+
+// ---------- sync with GitHub ----------
+
+function scheduleSync(ms = 1500) {
+  clearTimeout(sync.timer);
+  sync.timer = setTimeout(doSync, ms);
+}
+
+async function doSync() {
+  if (!configured()) { renderStatus(); return; }
+  if (sync.busy) { scheduleSync(); return; }
+  sync.busy = true; sync.error = null; renderStatus();
+  const before = remote?.sha;
+  try {
+    const gh = store();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const fresh = await gh.load();
+      remote = fresh;
+      const sending = pending.slice();
+      if (!sending.length) break;
+      const s = core.stateFromFiles(fresh.files);
+      const applied = [];
+      for (const o of sending) {
+        try { core.applyOp(s, o); applied.push(o); } catch (e) { toast(`Dropped "${core.describeOp(o)}": ${e.message}`, true); }
+      }
+      const changes = core.changedFiles(fresh.files, core.filesFromState(s));
+      if (Object.keys(changes).length) {
+        const msg = applied.length === 1 ? `${core.describeOp(applied[0], s)} (via dashboard)` : `${applied.length} changes (via dashboard)\n\n${applied.map((o) => core.describeOp(o, s)).join('\n')}`;
+        try {
+          const sha = await gh.commit(fresh.sha, changes, msg);
+          remote = { sha, files: { ...fresh.files, ...changes } };
+        } catch (e) {
+          if (e.conflict) continue;
+          throw e;
+        }
+      }
+      pending = pending.filter((o) => !sending.includes(o));
+      break;
+    }
+    saveLS(LS.cache, remote);
+    saveLS(LS.pending, pending);
+    sync.last = Date.now();
+  } catch (e) {
+    sync.error = navigator.onLine === false ? 'Offline' : e.message;
+    if (e.status === 401) sync.error = 'Token rejected (401). Check Settings.';
+    if (e.status === 404) sync.error = 'Repo or branch not found (404). Check Settings and that the token can access travel-data.';
+  } finally {
+    sync.busy = false;
+    const changed = remote?.sha !== before;
+    rebuild();
+    if (changed || sync.error || view.tab === 'settings') render(); else renderStatus();
+    if (pending.length && !sync.error) scheduleSync();
+  }
+  if (!fx().date) loadLiveFx();
+}
+
+// Exchange rates for cost filters. The weekly Action saves fx.json in the data repo; until it
+// has run, fetch today's rates straight from Frankfurter (ECB data, no key).
+async function loadLiveFx() {
+  if (liveFx && liveFx.date && Date.now() - (liveFx.fetched || 0) < 86400000) return;
+  try {
+    const r = await fetch('https://api.frankfurter.dev/v1/latest?base=USD');
+    const j = await r.json();
+    liveFx = { date: j.date, base: 'USD', rates: { USD: 1, ...j.rates }, fetched: Date.now() };
+    saveLS(LS.fx, liveFx);
+  } catch { /* cost filters just treat other currencies as unknown */ }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && pending.length) doSync();
+  if (document.visibilityState === 'visible' && Date.now() - sync.last > 30000) doSync();
+});
+window.addEventListener('online', () => doSync());
+window.addEventListener('beforeunload', (e) => { if (pending.length) { doSync(); e.preventDefault(); } });
+
+// ---------- helpers ----------
+
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const TYPE_LABEL = { scenic: 'Scenic', curiosity: 'Curiosity', active: 'Active', museum: 'Museum', experience: 'Experience', transport: 'Transport', hotel: 'Hotel', food: 'Food' };
+const MODE_COLOR = { walk: '#666', bus: '#f2a600', train: '#6a4ce2', ferry: '#257de0', car: '#555', plane: '#c8312f', '': '#555' };
+const kmText = (km) => (km == null ? '' : km < 1 ? `${Math.round(km * 1000)} m` : km < 10 ? `${km.toFixed(1)} km` : `${Math.round(km).toLocaleString()} km`);
+const countries = () => [...new Set(state.items.map((x) => x.location.country).filter(Boolean))].sort();
+const currenciesUsed = () => [...new Set(['GBP', 'USD', 'EUR', 'MYR', ...state.items.map((x) => x.cost?.currency).filter(Boolean)])];
+const itemById = (id) => state.items.find((x) => x.id === id);
+
+let lastGeocode = 0;
+async function geocode(q) {
+  const wait = lastGeocode + 1100 - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastGeocode = Date.now();
+  const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&accept-language=en&q=${encodeURIComponent(q)}`);
+  if (!r.ok) throw new Error(`Place lookup failed (${r.status})`);
+  const res = await r.json();
+  if (!res.length) return null;
+  const a = res[0].address || {};
+  return { lat: Math.round(Number(res[0].lat) * 1e6) / 1e6, lng: Math.round(Number(res[0].lon) * 1e6) / 1e6, country: a.country || '', region: a.city || a.town || a.village || a.municipality || a.county || a.state || '', address: res[0].display_name };
+}
+
+function geoQueries(f) {
+  const parts = (...xs) => xs.filter(Boolean).join(', ');
+  return [...new Set([f.address && parts(f.address, f.country), parts(f.name, f.region, f.country), parts(f.name, f.country), f.name].filter(Boolean))];
+}
+
+async function lookupItemPlace(f) {
+  for (const q of geoQueries(f)) { const g = await geocode(q); if (g) return { ...g, query: q }; }
+  return null;
+}
+
+// ---------- render ----------
+
+function renderStatus() {
+  const el = $('#status');
+  let cls = 'ok', text = 'Saved';
+  if (!configured()) { cls = 'warn'; text = 'Not connected'; }
+  else if (sync.busy) { cls = 'busy'; text = pending.length ? 'Saving…' : 'Loading…'; }
+  else if (sync.error) { cls = 'err'; text = pending.length ? `${pending.length} unsaved · ${sync.error}` : sync.error; }
+  else if (pending.length) { cls = 'busy'; text = `${pending.length} unsaved`; }
+  el.className = `status ${cls}`;
+  el.textContent = text;
+  el.title = sync.error || '';
+}
+
+let maps = [];
+let lastExploreView = null; // keeps the explore map where it was across re-renders
+function dropMaps() {
+  if (explore && explore.map) { try { lastExploreView = { center: explore.map.getCenter(), zoom: explore.map.getZoom() }; } catch { /* not laid out */ } }
+  explore = null;
+  for (const m of maps) m.remove();
+  maps = [];
+}
+
+function render() {
+  renderStatus();
+  for (const b of document.querySelectorAll('nav [data-tab]')) b.classList.toggle('active', b.dataset.tab === view.tab);
+  $('.fab').hidden = !configured() || view.tab === 'settings' || view.tab === 'import';
+  const main = $('#main');
+  if (!configured() && view.tab !== 'settings') {
+    dropMaps();
+    main.innerHTML = `<section class="card empty"><h2>Connect your travel data</h2><p>Open <b>Settings</b> and enter your GitHub username, the private <b>travel-data</b> repo, and an access token that can read and write it.</p><button class="primary" data-action="tab" data-tab="settings">Open settings</button></section>`;
+    return;
+  }
+  if (view.tab === 'explore') return renderExplore(main);
+  dropMaps();
+  if (view.tab === 'trips') return view.trip ? renderTrip(main) : renderTrips(main);
+  if (view.tab === 'import') return renderImport(main);
+  return renderSettings(main);
+}
+
+// ---------- explore ----------
+
+let explore = null; // { map, markers, lines, origin, fit }
+let fitNext = false; // fit the map to the results on the next explore render
+
+function renderExplore(main) {
+  if (explore && explore.fit) fitNext = true;
+  dropMaps();
+  const keepView = lastExploreView && !fitNext ? lastExploreView : null;
+  fitNext = false;
+  const cs = countries();
+  main.innerHTML = `
+    <div class="explore">
+      <aside class="card filters" id="filters">
+        <h3>Search</h3>
+        <input id="f-q" type="search" placeholder="Name, note, tag, place…" value="${esc(filters.q)}" autocomplete="off">
+        <h3>Type</h3>
+        <div class="chips">${core.TYPES.map((t) => `<button class="chip t-${t} ${filters.types.includes(t) ? 'on' : ''}" data-action="toggleType" data-type="${t}">${TYPE_LABEL[t]}</button>`).join('')}</div>
+        ${cs.length > 1 ? `<h3>Country</h3><select id="f-country"><option value="">All countries</option>${cs.map((c) => `<option ${c === filters.country ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>` : ''}
+        <h3>Cost</h3>
+        <div class="inline"><input id="f-maxcost" type="number" min="0" step="any" inputmode="decimal" placeholder="Max cost" value="${esc(filters.maxCost)}">
+          <select id="f-ccy" class="shrink" style="width:90px">${currenciesUsed().map((c) => `<option ${c === filters.costCcy ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+        <label class="check"><input id="f-free" type="checkbox" ${filters.free ? 'checked' : ''}> Free only</label>
+        <h3>Opening hours</h3>
+        <select id="f-open"><option value="any">Any time</option><option value="now" ${filters.open === 'now' ? 'selected' : ''}>Open now</option><option value="at" ${filters.open === 'at' ? 'selected' : ''}>Open at…</option></select>
+        <input id="f-openat" type="datetime-local" value="${esc(filters.openAt)}" ${filters.open === 'at' ? '' : 'hidden'} style="margin-top:6px">
+        <h3>Near</h3>
+        ${filters.near ? `<div class="inline"><span><b>${esc(filters.near.name)}</b></span><button class="shrink" data-action="clearNear">Clear</button></div>` : `
+        <div class="inline"><input id="f-near" placeholder="Place or one of your items" autocomplete="off"><button data-action="setNear">Go</button></div>
+        <div class="row" style="margin-top:6px"><button data-action="nearMe">My location</button><button data-action="nearMapCentre">Map centre</button></div>`}
+        ${filters.near ? `
+        <div class="inline" style="margin-top:8px"><input id="f-km" type="number" min="0" step="any" placeholder="Within km" value="${esc(filters.withinKm)}"><input id="f-mins" type="number" min="0" step="5" placeholder="Within min" value="${esc(filters.withinMins)}"></div>
+        <div class="chips" style="margin-top:8px">${core.MODES.map((m) => `<button class="chip plain ${filters.modes.includes(m) ? 'on' : ''}" data-action="toggleMode" data-mode="${m}">${cap(m)}</button>`).join('')}</div>
+        <p class="muted small">Travel times are estimates from distance and typical speeds, plus your own transport links (e.g. a train line you saved).</p>` : ''}
+        <h3>Sort</h3>
+        <select id="f-sort"><option value="">Best</option>${['name', 'distance', 'time', 'cost'].map((s) => `<option value="${s}" ${filters.sort === s ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select>
+        <label class="check"><input id="f-lines" type="checkbox" ${filters.lines ? 'checked' : ''}> Show transport links on map</label>
+        <div class="row" style="margin-top:12px"><button data-action="resetFilters">Reset filters</button></div>
+      </aside>
+      <section>
+        <div id="map" class="map"></div>
+        <div class="legend">${core.TYPES.map((t) => `<span class="typebadge t-${t}">${TYPE_LABEL[t]}</span>`).join('')}</div>
+        <div class="card results" id="results"></div>
+      </section>
+    </div>`;
+
+  const map = L.map('map', { worldCopyJump: true });
+  maps.push(map);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+  const markers = L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: 45 });
+  const lines = L.layerGroup();
+  const origin = L.layerGroup();
+  map.addLayer(markers); map.addLayer(lines); map.addLayer(origin);
+  explore = { map, markers, lines, origin, fit: !keepView };
+  if (keepView) map.setView(keepView.center, keepView.zoom); else map.setView([30, 10], 2);
+  map.on('popupopen', (e) => { e.popup.getElement().querySelectorAll('[data-action]').forEach((b) => b.addEventListener('click', () => map.closePopup())); });
+
+  const onInput = (id, key, fn = (el) => el.value) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener(el.type === 'search' || el.type === 'number' ? 'input' : 'change', () => { filters[key] = fn(el); filtersChanged(); });
+  };
+  onInput('f-q', 'q');
+  onInput('f-country', 'country');
+  onInput('f-maxcost', 'maxCost');
+  onInput('f-ccy', 'costCcy');
+  onInput('f-free', 'free', (el) => el.checked);
+  onInput('f-km', 'withinKm');
+  onInput('f-mins', 'withinMins');
+  onInput('f-sort', 'sort');
+  onInput('f-lines', 'lines', (el) => el.checked);
+  onInput('f-openat', 'openAt');
+  document.getElementById('f-open').addEventListener('change', (e) => {
+    filters.open = e.target.value;
+    $('#f-openat').hidden = filters.open !== 'at';
+    if (filters.open === 'at' && !filters.openAt) { const d = new Date(); d.setMinutes(0); filters.openAt = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); $('#f-openat').value = filters.openAt; }
+    filtersChanged();
+  });
+  document.getElementById('f-near')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); handlers.setNear(); } });
+  updateResults();
+}
+
+let typingTimer = null;
+function filtersChanged() {
+  saveLS(LS.filters, filters);
+  if (explore) explore.fit = true;
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(updateResults, 150);
+}
+
+function currentSearch() {
+  const f = {
+    q: filters.q, types: filters.types, country: filters.country, free: filters.free,
+    maxCost: filters.maxCost === '' ? null : filters.maxCost, costCurrency: filters.costCcy, fx: fx(),
+    sort: filters.sort || undefined,
+  };
+  if (filters.open === 'now') f.openAt = core.whenFromDate(new Date());
+  if (filters.open === 'at' && filters.openAt) f.openAt = core.whenFromDate(new Date(filters.openAt));
+  if (filters.near) {
+    f.near = filters.near;
+    if (filters.withinKm) f.withinKm = filters.withinKm;
+    if (filters.withinMins) f.withinMins = filters.withinMins;
+    f.modes = filters.modes.length ? filters.modes : ['walk'];
+    if (filters.withinMins && !f.sort) f.sort = 'time';
+  }
+  return f;
+}
+
+function pinIcon(type, label = '') {
+  return L.divIcon({ className: '', html: `<div class="pin t-${type}${label ? ' num' : ''}">${label}</div>`, iconSize: [22, 22], iconAnchor: label ? [11, 11] : [2, 22], popupAnchor: [8, -20] });
+}
+
+function popupHtml(it, r = {}) {
+  const bits = [TYPE_LABEL[it.type], core.describePlace(it), r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} by ${r.mode}` : '', core.describeCost(it)].filter(Boolean);
+  return `<b>${esc(it.name)}</b><div class="small muted">${esc(bits.join(' · '))}</div>${it.description ? `<div class="small" style="margin-top:4px">${esc(it.description.slice(0, 160))}${it.description.length > 160 ? '…' : ''}</div>` : ''}<button class="link" data-action="openItem" data-id="${it.id}">Details</button>`;
+}
+
+function updateResults() {
+  if (!explore) return;
+  let rows;
+  try { rows = core.search(state, currentSearch()); } catch (e) { toast(e.message, true); rows = []; }
+  const { map, markers, lines, origin } = explore;
+  markers.clearLayers(); lines.clearLayers(); origin.clearLayers();
+  const pts = [];
+  for (const r of rows) {
+    if (!core.hasCoords(r.item)) continue;
+    const ll = [r.item.location.lat, r.item.location.lng];
+    pts.push(ll);
+    markers.addLayer(L.marker(ll, { icon: pinIcon(r.item.type), title: r.item.name }).bindPopup(popupHtml(r.item, r)));
+  }
+  if (filters.lines) {
+    for (const ln of core.transportLines(state, rows.map((r) => r.item))) {
+      L.polyline([[ln.from.lat, ln.from.lng], [ln.to.lat, ln.to.lng]], { color: MODE_COLOR[ln.mode] || '#555', weight: 3, opacity: 0.75, dashArray: ln.mode === 'ferry' ? '6 6' : ln.mode === 'plane' ? '2 8' : null }).bindTooltip(`${ln.name}${ln.mode ? ` (${ln.mode})` : ''}`).addTo(lines);
+    }
+  }
+  if (filters.near) {
+    const c = [filters.near.lat, filters.near.lng];
+    L.marker(c, { icon: L.divIcon({ className: '', html: '<div class="origin-pin"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }), title: filters.near.name }).addTo(origin);
+    if (filters.withinKm) L.circle(c, { radius: Number(filters.withinKm) * 1000, color: '#111', weight: 1, fillOpacity: 0.04 }).addTo(origin);
+    pts.push(c);
+  }
+  if (explore.fit) {
+    explore.fit = false;
+    if (pts.length === 1) map.setView(pts[0], 13);
+    else if (pts.length > 1) map.fitBounds(pts, { padding: [30, 30], maxZoom: 15 });
+  }
+
+  const noCoords = rows.filter((r) => !core.hasCoords(r.item)).length;
+  const shown = rows.slice(0, 300);
+  const fxNote = filters.maxCost !== '' && !fx().date ? '<p class="muted small">Exchange rates not loaded yet, so items priced in other currencies are kept as unknown cost.</p>' : '';
+  $('#results').innerHTML = `
+    <div class="row between"><h3>${rows.length} ${rows.length === 1 ? 'place' : 'places'}${filters.near ? ` near ${esc(filters.near.name)}` : ''}</h3>
+      ${noCoords && !filters.near ? `<span class="muted small">${noCoords} not on the map (no coordinates)</span>` : ''}</div>
+    ${fxNote}
+    ${!state.items.length ? '<p class="muted">Nothing saved yet. Add a place with the + button, import a spreadsheet, or ask Jeeves to add one.</p>' : ''}
+    ${shown.map((r) => resultRow(r)).join('')}
+    ${rows.length > shown.length ? `<p class="muted small">Showing the first ${shown.length}. Narrow the filters to see the rest.</p>` : ''}`;
+}
+
+function resultRow(r) {
+  const it = r.item;
+  const meta = [core.describePlace(it), core.describeCost(it)].filter(Boolean).join(' · ');
+  const side = [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${r.mode}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
+  return `<button class="result t-${it.type}" data-action="openItem" data-id="${it.id}">
+    ${it.image ? `<img class="thumb" src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${esc(it.name.charAt(0).toUpperCase())}</span>`}
+    <span><span class="title">${esc(it.name)}</span><br><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${it.transport.mode}` : ''}</span>${meta ? `<span class="meta"> · ${esc(meta)}</span>` : ''}
+      ${it.description ? `<br><span class="meta">${esc(it.description.slice(0, 140))}${it.description.length > 140 ? '…' : ''}</span>` : ''}</span>
+    <span class="side">${side.map((x) => (x.startsWith('<') ? x : esc(x))).join('<br>')}</span>
+  </button>`;
+}
+
+// ---------- item detail ----------
+
+function openItem(id) {
+  const it = itemById(id);
+  if (!it) return;
+  const trips = state.trips.filter((t) => t.items.includes(it.id));
+  const open = it.hours ? core.isOpen(it.hours, core.whenFromDate(new Date())) : null;
+  const conn = it.transport?.connects.map((c) => (c === it.id ? 'itself (round trip)' : itemById(c)?.name || '?')) || [];
+  const usedBy = state.items.filter((x) => x.transport && x.id !== it.id && x.transport.connects.includes(it.id));
+  const dlg = $('#dialog');
+  dlg.className = 'wide';
+  const ll = core.hasCoords(it) ? `${it.location.lat},${it.location.lng}` : null;
+  dlg.innerHTML = `<div class="detail t-${it.type}">
+    ${it.image ? `<img class="hero-img" src="${esc(it.image)}" alt="" referrerpolicy="no-referrer">` : ''}
+    <div class="row between"><h2 style="margin:0">${esc(it.name)}</h2><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${it.transport.mode}` : ''}</span></div>
+    ${it.description ? `<p>${esc(it.description)}</p>` : ''}
+    <dl>
+      ${core.describePlace(it) || it.location.address ? `<dt>Where</dt><dd>${esc([it.location.address, core.describePlace(it)].filter(Boolean).join('\n'))}</dd>` : ''}
+      ${ll ? `<dt>Coordinates</dt><dd>${esc(ll.replace(',', ', '))}</dd>` : '<dt>Map</dt><dd class="neg">No coordinates yet. Edit it and use “Find on map”.</dd>'}
+      ${it.cost ? `<dt>Cost</dt><dd>${esc(core.describeCost(it))}</dd>` : ''}
+      ${it.hours ? `<dt>Hours</dt><dd>${esc(it.hours)}${open === true ? ' · <span class="pos">open now</span>' : open === false ? ' · <span class="neg">closed now</span>' : ''}</dd>` : ''}
+      ${it.note ? `<dt>My note</dt><dd>${esc(it.note)}</dd>` : ''}
+      ${it.link ? `<dt>Link</dt><dd><a href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">${esc(it.link)}</a></dd>` : ''}
+      ${it.tags?.length ? `<dt>Tags</dt><dd>${esc(it.tags.join(', '))}</dd>` : ''}
+      ${conn.length ? `<dt>Connects</dt><dd>${esc(conn.join(' → '))}${it.transport.duration_mins ? ` (${core.formatMins(it.transport.duration_mins)})` : ''}</dd>` : ''}
+      ${usedBy.length ? `<dt>Served by</dt><dd>${usedBy.map((x) => `<button class="link" data-action="openItem" data-id="${x.id}">${esc(x.name)}</button>`).join(', ')}</dd>` : ''}
+      ${trips.length ? `<dt>In trips</dt><dd>${trips.map((t) => `<button class="link" data-action="openTrip" data-id="${t.id}">${esc(t.name)}</button>`).join(', ')}</dd>` : ''}
+    </dl>
+    <div class="row wrap">
+      <button class="primary" data-action="addToTrip" data-id="${it.id}">Add to trip</button>
+      ${ll ? `<button data-action="nearItem" data-id="${it.id}">What's near here</button>` : ''}
+      ${ll ? `<a class="btn" href="https://www.google.com/maps/dir/?api=1&destination=${ll}" target="_blank" rel="noopener noreferrer">Directions</a>` : ''}
+      <button data-action="editItem" data-id="${it.id}">Edit</button>
+      <button class="danger" data-action="deleteItem" data-id="${it.id}">Delete</button>
+      <button data-close>Close</button>
+    </div>
+    <p class="muted small">Added ${esc((it.created || '').slice(0, 10))}${it.source ? ` via ${esc(it.source)}` : ''}${it.updated && it.updated !== it.created ? ` · updated ${esc(it.updated.slice(0, 10))}` : ''}</p>
+  </div>`;
+  dlg.querySelector('[data-close]').onclick = () => dlg.close();
+  if (!dlg.open) dlg.showModal();
+}
+
+// ---------- item form ----------
+
+function itemForm(id = null) {
+  const it = id ? itemById(id) : null;
+  const v = it || { name: '', type: filters.types.length === 1 ? filters.types[0] : 'scenic', description: '', note: '', link: '', image: '', tags: [], cost: null, hours: '', location: { country: filters.country || '', region: '', address: '', lat: null, lng: null }, transport: null };
+  const transportItems = state.items.filter((x) => x.type === 'transport' && x.id !== id);
+  const conn = v.transport?.connects || [];
+  const dlg = $('#dialog');
+  dlg.className = 'wide';
+  dlg.innerHTML = `<form class="form" novalidate>
+    <h2>${it ? `Edit ${esc(it.name)}` : 'Add a place'}</h2>
+    <div class="two">
+      <label>Name<input name="name" required value="${esc(v.name)}" autocomplete="off"></label>
+      <label>Type<select name="type">${core.TYPES.map((t) => `<option value="${t}" ${t === v.type ? 'selected' : ''}>${TYPE_LABEL[t]}</option>`).join('')}</select></label>
+    </div>
+    <label>Description<textarea name="description" rows="3">${esc(v.description)}</textarea></label>
+    <label>My note<textarea name="note" rows="2">${esc(v.note)}</textarea></label>
+    <fieldset><legend>Where</legend>
+      <div class="two"><label>Country<input name="country" value="${esc(v.location.country)}" list="country-list" autocomplete="off"><datalist id="country-list">${countries().map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
+        <label>Region or city<input name="region" value="${esc(v.location.region)}" autocomplete="off"></label></div>
+      <label>Address<input name="address" value="${esc(v.location.address)}" autocomplete="off"></label>
+      <div class="two"><label>Latitude<input name="lat" type="number" step="any" value="${esc(v.location.lat ?? '')}"></label><label>Longitude<input name="lng" type="number" step="any" value="${esc(v.location.lng ?? '')}"></label></div>
+      <div class="row"><button type="button" data-find>Find on map</button><span class="muted small" data-find-result>Looks up the address, or the name and place, on OpenStreetMap. You can also paste "lat, lng" into Latitude.</span></div>
+    </fieldset>
+    <fieldset><legend>Cost and hours</legend>
+      <div class="three"><label>Cost<input name="cost_amount" type="number" min="0" step="any" value="${esc(v.cost?.amount ?? '')}" placeholder="0 = free"></label>
+        <label>Currency<input name="currency" value="${esc(v.cost?.currency || '')}" list="ccy-list" maxlength="3" autocomplete="off" style="text-transform:uppercase"><datalist id="ccy-list">${currenciesUsed().map((c) => `<option value="${c}">`).join('')}</datalist></label>
+        <label>Cost note<input name="cost_note" value="${esc(v.cost?.note || '')}" placeholder="e.g. free on Sundays"></label></div>
+      <label>Opening hours<input name="hours" value="${esc(v.hours)}" placeholder="Mo-Fr 09:00-17:00; Sa 10:00-16:00; Su off" autocomplete="off"><span class="hint">Also "24/7", or seasons like "Jun-Aug Mo-Su 10:00-18:00; Sep-May off". Leave blank if unknown.</span></label>
+    </fieldset>
+    <fieldset data-transport ${v.type === 'transport' ? '' : 'hidden'}><legend>Transport</legend>
+      <div class="two"><label>Mode<select name="mode"><option value="">Station or stop (no mode)</option>${core.MODES.map((m) => `<option value="${m}" ${v.transport?.mode === m ? 'selected' : ''}>${cap(m)}</option>`).join('')}</select></label>
+        <label>Duration, minutes<input name="duration_mins" type="number" min="0" step="1" value="${esc(v.transport?.duration_mins ?? '')}"></label></div>
+      <label>Connects to (in order; Ctrl/long-press for several)<select name="connects" multiple>
+        <option value="self" ${it && conn.includes(it.id) ? 'selected' : ''}>This item itself (round trip)</option>
+        ${transportItems.map((x) => `<option value="${x.id}" ${conn.includes(x.id) ? 'selected' : ''}>${esc(x.name)}${core.describePlace(x) ? ` (${esc(core.describePlace(x))})` : ''}</option>`).join('')}
+      </select><span class="hint">E.g. a "Glacier Express" train linking the Chur, St. Moritz and Zermatt stations. Links can only go to other transport items.</span></label>
+    </fieldset>
+    <div class="two"><label>Link<input name="link" type="url" value="${esc(v.link)}" placeholder="https://…"></label><label>Image URL<input name="image" type="url" value="${esc(v.image)}" placeholder="https://…"></label></div>
+    <label>Tags<input name="tags" value="${esc((v.tags || []).join(', '))}" placeholder="rainy day, kids, sunset"></label>
+    <p class="error" hidden></p>
+    <div class="row end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">${it ? 'Save' : 'Add'}</button></div>
+  </form>`;
+  const form = dlg.querySelector('form');
+  const err = form.querySelector('.error');
+  form.querySelector('[data-close]').onclick = () => dlg.close();
+  form.type.addEventListener('change', () => { form.querySelector('[data-transport]').hidden = form.type.value !== 'transport'; });
+  form.lat.addEventListener('paste', (e) => {
+    const t = (e.clipboardData || window.clipboardData).getData('text');
+    const m = t.match(/(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)/);
+    if (m) { e.preventDefault(); form.lat.value = m[1]; form.lng.value = m[2]; }
+  });
+  form.querySelector('[data-find]').addEventListener('click', async () => {
+    const out = form.querySelector('[data-find-result]');
+    if (!form.name.value.trim() && !form.address.value.trim()) { out.textContent = 'Enter a name or address first.'; return; }
+    out.textContent = 'Looking up…';
+    try {
+      const g = await lookupItemPlace({ name: form.name.value.trim(), address: form.address.value.trim(), region: form.region.value.trim(), country: form.country.value.trim() });
+      if (!g) { out.textContent = 'Not found. Try adding the city or a fuller address.'; return; }
+      form.lat.value = g.lat; form.lng.value = g.lng;
+      if (!form.country.value) form.country.value = g.country;
+      if (!form.region.value) form.region.value = g.region;
+      out.textContent = `Found: ${g.address}`;
+    } catch (e) { out.textContent = e.message; }
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const f = Object.fromEntries([...fd.entries()].filter(([k]) => k !== 'connects'));
+    f.lat = f.lat === '' ? null : f.lat; f.lng = f.lng === '' ? null : f.lng;
+    if (f.type === 'transport') {
+      f.connects = fd.getAll('connects').map((x) => (x === 'self' ? (it ? it.id : 'self') : x));
+      if (f.duration_mins === '') f.duration_mins = null;
+    }
+    if (f.cost_amount === '' && !f.cost_note) { f.cost_amount = null; f.cost_note = ''; }
+    else if (f.cost_amount === '') f.cost_amount = null;
+    if (!f.currency) delete f.currency;
+    try {
+      if (it) act(core.makeOp('updateItem', { ref: it.id, fields: f }));
+      else {
+        const draft = core.cleanItem({ ...f, connects: undefined }, null, null);
+        const dups = core.duplicatesOf(state, draft);
+        if (dups.length && !form.dataset.dupOk) {
+          form.dataset.dupOk = '1';
+          throw new Error(`You already have "${dups[0].name}"${core.describePlace(dups[0]) ? ` in ${core.describePlace(dups[0])}` : ''}. Press Add again to add it anyway.`);
+        }
+        const newId = core.uid('it_');
+        act(core.makeOp('addItem', { item: { id: newId, ...f, connects: f.connects?.map((x) => (x === 'self' ? newId : x)) }, source: 'dashboard' }));
+        toast(core.hasCoords(state.items.find((x) => x.id === newId)) ? 'Added' : 'Added. It has no coordinates, so it is not on the map yet.');
+      }
+      dlg.close();
+    } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+  });
+  if (!dlg.open) dlg.showModal();
+  form.name.focus();
+}
+
+// ---------- trips ----------
+
+function tripPicker(itemId) {
+  const it = itemById(itemId);
+  const dlg = $('#dialog');
+  dlg.className = '';
+  const already = new Set(state.trips.filter((t) => t.items.includes(itemId)).map((t) => t.id));
+  dlg.innerHTML = `<form class="form">
+    <h2>Add ${esc(it.name)} to a trip</h2>
+    ${state.trips.length ? `<label>Trip<select name="trip">${state.trips.map((t) => `<option value="${t.id}" ${already.has(t.id) ? 'disabled' : ''}>${esc(t.name)}${already.has(t.id) ? ' (already in it)' : ''}</option>`).join('')}<option value="__new">New trip…</option></select></label>` : '<input type="hidden" name="trip" value="__new">'}
+    <label data-new ${state.trips.length ? 'hidden' : ''}>New trip name<input name="name" placeholder="e.g. Norway summer 2027"></label>
+    <p class="error" hidden></p>
+    <div class="row end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Add</button></div>
+  </form>`;
+  const form = dlg.querySelector('form');
+  const first = state.trips.find((t) => !already.has(t.id));
+  if (form.trip.tagName === 'SELECT') { form.trip.value = first ? first.id : '__new'; form.querySelector('[data-new]').hidden = form.trip.value !== '__new'; form.trip.addEventListener('change', () => { form.querySelector('[data-new]').hidden = form.trip.value !== '__new'; }); }
+  form.querySelector('[data-close]').onclick = () => dlg.close();
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    try {
+      let tripId = form.trip.value;
+      if (tripId === '__new') {
+        tripId = core.uid('tr_');
+        act(core.makeOp('addTrip', { id: tripId, name: form.name.value, items: [itemId] }));
+      } else act(core.makeOp('addToTrip', { trip: tripId, item: itemId }));
+      dlg.close();
+      toast(`Added to ${state.trips.find((t) => t.id === tripId).name}`);
+    } catch (ex) { const p = form.querySelector('.error'); p.textContent = ex.message; p.hidden = false; }
+  });
+  if (!dlg.open) dlg.showModal();
+}
+
+function tripForm(id = null) {
+  const t = id ? state.trips.find((x) => x.id === id) : null;
+  const dlg = $('#dialog');
+  dlg.className = '';
+  dlg.innerHTML = `<form class="form">
+    <h2>${t ? 'Edit trip' : 'New trip'}</h2>
+    <label>Name<input name="name" required value="${esc(t?.name || '')}"></label>
+    <div class="two"><label>Start<input name="start" type="date" value="${esc(t?.start || '')}"></label><label>End<input name="end" type="date" value="${esc(t?.end || '')}"></label></div>
+    <label>Note<textarea name="note" rows="3">${esc(t?.note || '')}</textarea></label>
+    <p class="error" hidden></p>
+    <div class="row end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">${t ? 'Save' : 'Create'}</button></div>
+  </form>`;
+  const form = dlg.querySelector('form');
+  form.querySelector('[data-close]').onclick = () => dlg.close();
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = Object.fromEntries(new FormData(form));
+    try {
+      if (t) act(core.makeOp('updateTrip', { ref: t.id, ...v }));
+      else { const nid = core.uid('tr_'); act(core.makeOp('addTrip', { id: nid, ...v })); view = { tab: 'trips', trip: nid }; render(); }
+      dlg.close();
+    } catch (ex) { const p = form.querySelector('.error'); p.textContent = ex.message; p.hidden = false; }
+  });
+  dlg.showModal();
+}
+
+function renderTrips(main) {
+  main.innerHTML = `
+    <div class="row between"><h2>Trips</h2><button class="primary" data-action="newTrip">New trip</button></div>
+    ${state.trips.length ? `<section class="trip-list">${state.trips.map((t) => {
+      const its = core.tripItems(state, t);
+      const places = [...new Set(its.map((x) => x.location.region || x.location.country).filter(Boolean))].slice(0, 4);
+      return `<button class="card acct" data-action="openTrip" data-id="${t.id}">
+        <div class="name">${esc(t.name)}</div>
+        <div class="muted small">${t.start ? `${esc(t.start)}${t.end ? ` to ${esc(t.end)}` : ''} · ` : ''}${its.length} ${its.length === 1 ? 'place' : 'places'}</div>
+        ${places.length ? `<div class="small" style="margin-top:6px">${esc(places.join(', '))}</div>` : ''}
+      </button>`;
+    }).join('')}</section>` : '<section class="card empty"><p>No trips yet. Open any place on the Explore map and choose <b>Add to trip</b>, or make one here.</p></section>'}`;
+}
+
+function renderTrip(main) {
+  const t = state.trips.find((x) => x.id === view.trip);
+  if (!t) { view.trip = null; return renderTrips(main); }
+  const its = core.tripItems(state, t);
+  const withLL = its.filter(core.hasCoords);
+  const gmaps = withLL.length >= 2 ? `https://www.google.com/maps/dir/${withLL.slice(0, 10).map((x) => `${x.location.lat},${x.location.lng}`).join('/')}` : null;
+  main.innerHTML = `
+    <button class="link" data-action="back">← Trips</button>
+    <div class="row between"><div><h2>${esc(t.name)}</h2><div class="muted">${t.start ? `${esc(t.start)}${t.end ? ` to ${esc(t.end)}` : ''} · ` : ''}${its.length} ${its.length === 1 ? 'place' : 'places'}</div></div>
+      <div class="row"><button data-action="editTrip" data-id="${t.id}">Edit</button><button class="danger" data-action="deleteTrip" data-id="${t.id}">Delete</button></div></div>
+    ${t.note ? `<p>${esc(t.note)}</p>` : ''}
+    ${withLL.length ? '<div id="tripmap" class="map small"></div>' : ''}
+    ${gmaps ? `<p class="small"><a href="${gmaps}" target="_blank" rel="noopener noreferrer">Open the route in Google Maps</a>${withLL.length > 10 ? ' (first 10 stops)' : ''}</p>` : ''}
+    <section class="card">
+      ${its.length ? its.map((it, i) => `<div class="trip-row t-${it.type}">
+        <span class="n">${i + 1}</span>
+        <span><button class="link" data-action="openItem" data-id="${it.id}">${esc(it.name)}</button><div class="muted small">${esc([TYPE_LABEL[it.type], core.describePlace(it), core.describeCost(it), i > 0 && core.hasCoords(it) && core.hasCoords(its[i - 1]) ? `${kmText(core.distanceKm(its[i - 1].location, it.location))} from previous` : ''].filter(Boolean).join(' · '))}</div></span>
+        <span class="row"><button class="icon" title="Move up" aria-label="Move up" data-action="moveTrip" data-id="${it.id}" data-by="-1" ${i === 0 ? 'disabled' : ''}>↑</button><button class="icon" title="Move down" aria-label="Move down" data-action="moveTrip" data-id="${it.id}" data-by="1" ${i === its.length - 1 ? 'disabled' : ''}>↓</button><button class="icon" title="Remove from trip" aria-label="Remove from trip" data-action="removeFromTrip" data-id="${it.id}">✕</button></span>
+      </div>`).join('') : '<p class="muted">No places yet. Find places on the Explore map and choose <b>Add to trip</b>.</p>'}
+      ${its.length < t.items.length ? `<p class="muted small">${t.items.length - its.length} item(s) in this trip were deleted.</p>` : ''}
+    </section>`;
+  if (withLL.length) {
+    const map = L.map('tripmap');
+    maps.push(map);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+    const pts = [];
+    its.forEach((it, i) => {
+      if (!core.hasCoords(it)) return;
+      const ll = [it.location.lat, it.location.lng];
+      pts.push(ll);
+      L.marker(ll, { icon: pinIcon(it.type, String(i + 1)), title: it.name }).bindPopup(popupHtml(it)).addTo(map);
+    });
+    if (pts.length > 1) L.polyline(pts, { color: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(), weight: 3, opacity: 0.7, dashArray: '8 6' }).addTo(map);
+    for (const ln of core.transportLines(state, its)) L.polyline([[ln.from.lat, ln.from.lng], [ln.to.lat, ln.to.lng]], { color: MODE_COLOR[ln.mode] || '#555', weight: 3, opacity: 0.6 }).bindTooltip(ln.name).addTo(map);
+    if (pts.length === 1) map.setView(pts[0], 12); else map.fitBounds(pts, { padding: [30, 30], maxZoom: 14 });
+    map.on('popupopen', (e) => { e.popup.getElement().querySelectorAll('[data-action]').forEach((b) => b.addEventListener('click', () => map.closePopup())); });
+  }
+}
+
+// ---------- import ----------
+
+let imp = null; // { file, book, sheet, headers, body, map, defaultType, currency, geocode }
+
+function renderImport(main) {
+  if (!imp) {
+    main.innerHTML = `
+      <h2>Import a spreadsheet</h2>
+      <section class="card">
+        <p>Pick an Excel (.xlsx) or CSV file. Each row becomes a place. Columns are matched by their headings (Name, Type or Category, City, Country, Latitude, Longitude, Price, Currency, Opening hours, Link, Notes…) and you can fix the matching before anything is saved.</p>
+        <p class="muted small">Once imported, the places are stored in your travel-data repo in its own format; the spreadsheet isn't needed any more.</p>
+        <input type="file" id="imp-file" accept=".xlsx,.csv,.tsv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv">
+      </section>`;
+    $('#imp-file').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        const book = await readSpreadsheet(new Uint8Array(await file.arrayBuffer()), file.name, inflateRaw);
+        if (!book.sheets.length) throw new Error('No sheets found in that file');
+        imp = { file: file.name, book, defaultType: 'scenic', currency: '', geocode: true };
+        pickSheet(book.sheets.find((s) => s.rows.length > 1)?.name || book.sheets[0].name);
+        render();
+      } catch (ex) { toast(ex.message, true); }
+    });
+    return;
+  }
+  const { items, problems } = core.rowsToItems(imp.body, imp.map, { defaultType: imp.defaultType, defaultCurrency: imp.currency });
+  const dupNames = new Set(items.filter((r) => core.duplicatesOf(state, core.cleanItem({ ...r, connects: undefined }, null, null)).length).map((r) => r.id));
+  const fresh = items.filter((r) => !dupNames.has(r.id));
+  const noLL = fresh.filter((r) => !(r.lat != null && r.lat !== '')).length;
+  const unknownTypes = imp.map.type != null ? [...new Set(imp.body.map((r) => String(r[imp.map.type] ?? '').trim()).filter((x) => x && !core.guessType(x)))] : [];
+  const fieldLabel = { name: 'Name *', type: 'Type', description: 'Description', note: 'Note', link: 'Link', image: 'Image URL', cost: 'Cost', currency: 'Currency', cost_note: 'Cost note', hours: 'Opening hours', country: 'Country', region: 'Region / city', address: 'Address', lat: 'Latitude', lng: 'Longitude', coords: 'Coordinates ("lat, lng")', tags: 'Tags', mode: 'Transport mode', connects: 'Connects to (names, ; separated)', duration_mins: 'Duration (min)' };
+  main.innerHTML = `
+    <div class="row between"><h2>Import ${esc(imp.file)}</h2><button data-action="cancelImport">Start over</button></div>
+    <section class="card">
+      <div class="row wrap">
+        ${imp.book.sheets.length > 1 ? `<label class="form">Sheet<select id="imp-sheet">${imp.book.sheets.map((s) => `<option ${s.name === imp.sheet ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+        <label class="form">Type when the row has none<select id="imp-type">${core.TYPES.map((t) => `<option value="${t}" ${t === imp.defaultType ? 'selected' : ''}>${TYPE_LABEL[t]}</option>`).join('')}</select></label>
+        <label class="form">Currency when the row has none<input id="imp-ccy" value="${esc(imp.currency)}" maxlength="3" placeholder="e.g. NOK" style="text-transform:uppercase"></label>
+      </div>
+      <h3>Columns</h3>
+      <table class="map-table"><tbody>${core.IMPORT_FIELDS.map((f) => `<tr><td>${fieldLabel[f]}</td><td><select data-field="${f}"><option value="">(none)</option>${imp.headers.map((h, i) => `<option value="${i}" ${imp.map[f] === i ? 'selected' : ''}>${esc(h || `Column ${i + 1}`)}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
+      ${unknownTypes.length ? `<p class="small">Type values I couldn't match, which become <b>${TYPE_LABEL[imp.defaultType]}</b>: ${esc(unknownTypes.slice(0, 12).join(', '))}${unknownTypes.length > 12 ? '…' : ''}</p>` : ''}
+    </section>
+    <section class="card">
+      <h3>Preview: ${fresh.length} new place(s)${dupNames.size ? `, ${dupNames.size} already saved (skipped)` : ''}</h3>
+      <div class="preview"><table><thead><tr><th>Name</th><th>Type</th><th>Place</th><th>Cost</th><th>Lat, lng</th></tr></thead><tbody>
+        ${fresh.slice(0, 50).map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.type)}${r.mode ? ` (${esc(r.mode)})` : ''}</td><td>${esc([r.region, r.country].filter(Boolean).join(', '))}</td><td>${esc(r.cost ?? '')} ${esc(r.currency || '')}</td><td>${r.lat ? `${esc(r.lat)}, ${esc(r.lng)}` : '<span class="muted">none</span>'}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${fresh.length > 50 ? `<p class="muted small">…and ${fresh.length - 50} more.</p>` : ''}
+      ${problems.length ? `<details><summary>${problems.length} note(s) about rows</summary><ul class="small">${problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></details>` : ''}
+      ${noLL ? `<label class="check" style="display:flex;gap:6px;align-items:center;margin:10px 0"><input type="checkbox" id="imp-geo" ${imp.geocode ? 'checked' : ''}> Look up coordinates for the ${noLL} place(s) without them (about ${Math.ceil(noLL * 1.1 / 60)} min, using OpenStreetMap)</label>` : ''}
+      <div class="progress" id="imp-progress" hidden><div></div></div>
+      <p class="muted small" id="imp-msg"></p>
+      <div class="row"><button class="primary" data-action="runImport" ${fresh.length && imp.map.name != null ? '' : 'disabled'}>Import ${fresh.length} place(s)</button></div>
+    </section>`;
+  $('#imp-sheet')?.addEventListener('change', (e) => { pickSheet(e.target.value); render(); });
+  $('#imp-type').addEventListener('change', (e) => { imp.defaultType = e.target.value; render(); });
+  $('#imp-ccy').addEventListener('change', (e) => { imp.currency = e.target.value.trim().toUpperCase(); try { if (imp.currency) core.checkCurrency(imp.currency); } catch (ex) { toast(ex.message, true); imp.currency = ''; } render(); });
+  $('#imp-geo')?.addEventListener('change', (e) => { imp.geocode = e.target.checked; });
+  main.querySelectorAll('[data-field]').forEach((sel) => sel.addEventListener('change', () => {
+    const f = sel.dataset.field;
+    if (sel.value === '') delete imp.map[f]; else imp.map[f] = Number(sel.value);
+    render();
+  }));
+}
+
+function pickSheet(name) {
+  const sh = imp.book.sheets.find((s) => s.name === name);
+  const { headers, body } = splitHeader(sh.rows);
+  Object.assign(imp, { sheet: name, headers, body, map: core.guessColumns(headers) });
+}
+
+async function runImport() {
+  const { items } = core.rowsToItems(imp.body, imp.map, { defaultType: imp.defaultType, defaultCurrency: imp.currency });
+  const fresh = items.filter((r) => !core.duplicatesOf(state, core.cleanItem({ ...r, connects: undefined }, null, null)).length);
+  const btn = document.querySelector('[data-action="runImport"]');
+  btn.disabled = true;
+  const need = imp.geocode ? fresh.filter((r) => !(r.lat != null && r.lat !== '')) : [];
+  if (need.length) {
+    const bar = $('#imp-progress'); const msg = $('#imp-msg');
+    bar.hidden = false;
+    let found = 0;
+    for (let i = 0; i < need.length; i++) {
+      msg.textContent = `Looking up ${i + 1} of ${need.length}: ${need[i].name}`;
+      try { const g = await lookupItemPlace(need[i]); if (g) { Object.assign(need[i], { lat: g.lat, lng: g.lng }); if (!need[i].country) need[i].country = g.country; if (!need[i].region) need[i].region = g.region; found++; } } catch { /* keep going */ }
+      bar.firstElementChild.style.width = `${((i + 1) / need.length) * 100}%`;
+    }
+    msg.textContent = `Found coordinates for ${found} of ${need.length}.`;
+  }
+  try {
+    act(core.makeOp('importItems', { items: fresh, file: imp.file, source: 'import' }));
+    toast(`Imported ${fresh.length} place(s)`);
+    imp = null;
+    filters = { ...DEFAULT_FILTERS };
+    saveLS(LS.filters, filters);
+    fitNext = true;
+    view = { tab: 'explore', trip: null };
+    render();
+  } catch (ex) { toast(ex.message, true); btn.disabled = false; }
+}
+
+async function inflateRaw(data) {
+  const ds = new DecompressionStream('deflate-raw');
+  const out = new Blob([data]).stream().pipeThrough(ds);
+  return new Uint8Array(await new Response(out).arrayBuffer());
+}
+
+// ---------- settings ----------
+
+function renderSettings(main) {
+  main.innerHTML = `
+    <h2>Settings</h2>
+    <form class="card form" id="settings-form">
+      <label>GitHub username<input name="owner" value="${esc(settings.owner)}" required autocomplete="off" autocapitalize="off"></label>
+      <label>Data repo name<input name="repo" value="${esc(settings.repo)}" required autocomplete="off" autocapitalize="off"></label>
+      <label>Branch<input name="branch" value="${esc(settings.branch)}" required autocapitalize="off"></label>
+      <label>Access token<input name="token" type="password" value="${esc(settings.token)}" required autocomplete="off" placeholder="github_pat_…"></label>
+      ${settings.borrowed ? '<p class="small">This token was copied from the expenses app on this device. It works here once you add <b>travel-data</b> to that token\'s repository access on GitHub.</p>' : ''}
+      <p class="muted small">Use a fine-grained token that can access travel-data with Contents: Read and write. It is stored only in this browser.</p>
+      <div class="row"><button class="primary" type="submit">Save and connect</button></div>
+    </form>
+    <section class="card">
+      <h3>Sync</h3>
+      <p class="muted">${state.items.length} place(s), ${state.trips.length} trip(s). ${pending.length ? `${pending.length} change(s) waiting to be saved.` : 'Everything is saved.'} ${sync.error ? `Last error: ${esc(sync.error)}` : ''}</p>
+      <p class="muted small">Exchange rates: ${fx().date ? `${esc(fx().date)}${state.fx.date ? '' : ' (fetched live; the weekly Action will save them)'}` : 'not loaded'}.</p>
+      <div class="row wrap">
+        <button data-action="pull">Sync now</button>
+        <button data-action="export">Download backup</button>
+        ${pending.length ? '<button class="danger" data-action="discard">Discard unsaved changes</button>' : ''}
+      </div>
+      ${pending.length ? `<ul class="small">${pending.map((o) => `<li>${esc(core.describeOp(o, state))}</li>`).join('')}</ul>` : ''}
+    </section>`;
+  $('#settings-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    settings = { owner: f.get('owner').trim(), repo: f.get('repo').trim(), branch: f.get('branch').trim() || 'main', token: f.get('token').trim() };
+    saveLS(LS.settings, settings);
+    remote = null; saveLS(LS.cache, null);
+    rebuild();
+    toast('Connecting…');
+    doSync().then(() => { if (!sync.error) { toast('Connected'); view = { tab: 'explore', trip: null }; render(); } });
+  });
+}
+
+// ---------- events ----------
+
+const handlers = {
+  async setNear() {
+    const q = $('#f-near')?.value.trim();
+    if (!q) return;
+    let place = null;
+    try { const it = core.findItem(state, q); if (core.hasCoords(it)) place = { name: it.name, lat: it.location.lat, lng: it.location.lng }; } catch { /* not one of ours */ }
+    if (!place) {
+      try { const g = await geocode(q); if (g) place = { name: q, lat: g.lat, lng: g.lng }; } catch (e) { toast(e.message, true); return; }
+    }
+    if (!place) { toast(`Couldn't find "${q}"`, true); return; }
+    setNear(place);
+  },
+  nearMe() {
+    if (!navigator.geolocation) { toast('Location is not available in this browser', true); return; }
+    navigator.geolocation.getCurrentPosition((p) => setNear({ name: 'my location', lat: p.coords.latitude, lng: p.coords.longitude }), (e) => toast(`Couldn't get your location: ${e.message}`, true), { enableHighAccuracy: false, timeout: 15000 });
+  },
+  nearMapCentre() {
+    const c = explore.map.getCenter();
+    setNear({ name: 'map centre', lat: Math.round(c.lat * 1e5) / 1e5, lng: Math.round(c.lng * 1e5) / 1e5 });
+  },
+};
+
+function setNear(place) {
+  filters.near = place;
+  if (!filters.withinKm && !filters.withinMins) filters.withinKm = '25';
+  saveLS(LS.filters, filters);
+  fitNext = true;
+  render();
+}
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-action],[data-tab]');
+  if (!b || b.disabled) return;
+  const a = b.dataset.action || 'tab';
+  const id = b.dataset.id;
+  try {
+    switch (a) {
+      case 'tab': view = { tab: b.dataset.tab, trip: null }; render(); window.scrollTo(0, 0); break;
+      case 'toggleType': {
+        const t = b.dataset.type;
+        filters.types = filters.types.includes(t) ? filters.types.filter((x) => x !== t) : [...filters.types, t];
+        b.classList.toggle('on');
+        filtersChanged();
+        break;
+      }
+      case 'toggleMode': {
+        const m = b.dataset.mode;
+        filters.modes = filters.modes.includes(m) ? filters.modes.filter((x) => x !== m) : [...filters.modes, m];
+        b.classList.toggle('on');
+        filtersChanged();
+        break;
+      }
+      case 'clearNear': filters.near = null; filters.withinKm = ''; filters.withinMins = ''; saveLS(LS.filters, filters); fitNext = true; render(); break;
+      case 'resetFilters': filters = { ...DEFAULT_FILTERS }; saveLS(LS.filters, filters); fitNext = true; render(); break;
+      case 'openItem': openItem(id); break;
+      case 'addItem': itemForm(); break;
+      case 'editItem': itemForm(id); break;
+      case 'deleteItem': {
+        const it = itemById(id);
+        if (confirm(`Delete "${it.name}"? It is also removed from trips and transport links.`)) { act(core.makeOp('deleteItem', { ref: id, name: it.name })); $('#dialog').close(); }
+        break;
+      }
+      case 'addToTrip': tripPicker(id); break;
+      case 'nearItem': {
+        const it = itemById(id);
+        $('#dialog').close();
+        filters.q = ''; filters.types = []; filters.country = '';
+        view = { tab: 'explore', trip: null };
+        setNear({ name: it.name, lat: it.location.lat, lng: it.location.lng });
+        break;
+      }
+      case 'openTrip': if ($('#dialog').open) $('#dialog').close(); view = { tab: 'trips', trip: id }; render(); window.scrollTo(0, 0); break;
+      case 'newTrip': tripForm(); break;
+      case 'editTrip': tripForm(id); break;
+      case 'deleteTrip': {
+        const t = state.trips.find((x) => x.id === id);
+        if (confirm(`Delete the trip "${t.name}"? The places themselves are kept.`)) { act(core.makeOp('deleteTrip', { ref: id, name: t.name })); view.trip = null; render(); }
+        break;
+      }
+      case 'back': view.trip = null; render(); break;
+      case 'moveTrip': act(core.makeOp('moveInTrip', { trip: view.trip, item: id, by: Number(b.dataset.by) })); break;
+      case 'removeFromTrip': act(core.makeOp('removeFromTrip', { trip: view.trip, item: id })); break;
+      case 'cancelImport': imp = null; render(); break;
+      case 'runImport': runImport(); break;
+      case 'pull': doSync(); break;
+      case 'discard': if (confirm('Discard all unsaved changes on this device?')) { pending = []; saveLS(LS.pending, pending); rebuild(); render(); } break;
+      case 'export': {
+        const blob = new Blob([JSON.stringify(core.filesFromState(state, { includeFx: true }), null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        Object.assign(document.createElement('a'), { href: url, download: `travel-backup-${new Date().toISOString().slice(0, 10)}.json` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        break;
+      }
+      default: if (handlers[a]) handlers[a]();
+    }
+  } catch (err) { toast(err.message, true); }
+});
+
+function toast(msg, isErr = false) {
+  const el = document.createElement('div');
+  el.className = `toast ${isErr ? 'err' : ''}`;
+  el.textContent = msg;
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), isErr ? 6000 : 2500);
+}
+
+// ---------- start ----------
+
+function start() {
+  rebuild();
+  render();
+  doSync();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+// Leaflet loads with `defer`, which runs before this module.
+if (window.L) start(); else window.addEventListener('DOMContentLoaded', start);

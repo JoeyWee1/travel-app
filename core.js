@@ -1,0 +1,787 @@
+// Shared data model for Jeeves travel.
+// Runs unchanged in the browser (the dashboard) and in Node (the CLI that OpenClaw uses).
+// The same file lives at travel-app/core.js and travel-data/tools/core.mjs.
+// If you change one, copy it over the other.
+//
+// Files in the data repo:
+//   items.json  {items: [Item]}
+//   trips.json  {trips: [Trip]}
+//   fx.json     {date, base:'USD', rates:{USD:1, GBP:..}}  (optional, refreshed by the dashboard/CLI)
+//
+// Item: {
+//   id, name, type, description, note, link, image, tags: [],
+//   cost: {amount, currency, note} | null,        amount 0 = free, null amount = unknown
+//   hours: "Mo-Fr 09:00-17:00; Sa 10:00-16:00",   simple opening hours ("24/7", "off" allowed)
+//   location: {country, region, address, lat, lng},
+//   transport: {mode, connects: [itemId], duration_mins} | null   (only for type "transport")
+//   created, updated, source
+// }
+// Trip: { id, name, note, start, end, items: [itemId], created, updated }
+
+export const TYPES = ['scenic', 'curiosity', 'active', 'museum', 'experience', 'transport', 'hotel', 'food'];
+export const MODES = ['walk', 'bus', 'train', 'ferry', 'car', 'plane'];
+
+// Rough door-to-door speeds used for travel time estimates.
+//   speed km/h, detour = road/track distance per straight-line km, wait = fixed minutes added
+export const MODE_SPEED = {
+  walk: { speed: 4.5, detour: 1.25, wait: 0 },
+  bus: { speed: 35, detour: 1.35, wait: 10 },
+  train: { speed: 70, detour: 1.25, wait: 10 },
+  ferry: { speed: 25, detour: 1.15, wait: 20 },
+  car: { speed: 60, detour: 1.3, wait: 5 },
+  plane: { speed: 650, detour: 1.05, wait: 120 },
+};
+// Shortest straight-line trip each mode is used for directly (no one takes a train 1 km).
+// Ferries only count along your own saved ferry links.
+const MIN_DIRECT_KM = { walk: 0, car: 0, bus: 1, train: 15, plane: 300 };
+// Modes that can take you from a station or stop to the place itself.
+const LOCAL_MODES = ['walk', 'bus', 'car'];
+
+// Words in imported spreadsheets (or typed by the agent) mapped to a type.
+const TYPE_WORDS = {
+  scenic: ['scenic', 'view', 'viewpoint', 'lookout', 'landscape', 'nature', 'park', 'lake', 'mountain', 'beach', 'waterfall', 'fjord', 'garden', 'sight', 'sightseeing'],
+  curiosity: ['curiosity', 'curious', 'oddity', 'quirky', 'unusual', 'landmark', 'monument', 'church', 'cathedral', 'castle', 'building', 'architecture', 'historic', 'history', 'ruin'],
+  active: ['active', 'hike', 'hiking', 'walk', 'trail', 'climb', 'ski', 'skiing', 'bike', 'cycling', 'kayak', 'sport', 'swim', 'adventure', 'outdoor'],
+  museum: ['museum', 'gallery', 'exhibition', 'art'],
+  experience: ['experience', 'tour', 'show', 'event', 'festival', 'market', 'activity', 'class', 'concert', 'spa', 'shopping', 'nightlife'],
+  transport: ['transport', 'train', 'rail', 'railway', 'station', 'bus', 'ferry', 'boat', 'cruise', 'flight', 'plane', 'airport', 'port', 'car', 'drive', 'cable car', 'funicular'],
+  hotel: ['hotel', 'hostel', 'accommodation', 'stay', 'lodging', 'airbnb', 'cabin', 'camp', 'campsite', 'b&b', 'inn', 'guesthouse'],
+  food: ['food', 'restaurant', 'cafe', 'café', 'bar', 'pub', 'bakery', 'eat', 'eating', 'drink', 'dining', 'street food', 'brewery', 'coffee'],
+};
+const MODE_WORDS = {
+  walk: ['walk', 'foot', 'walking'], bus: ['bus', 'coach', 'tram'], train: ['train', 'rail', 'railway', 'metro', 'subway', 'funicular', 'cable car'],
+  ferry: ['ferry', 'boat', 'cruise', 'ship'], car: ['car', 'drive', 'driving', 'taxi'], plane: ['plane', 'flight', 'fly', 'air', 'airport'],
+};
+
+// ---------- small helpers ----------
+
+export function uid(prefix = '') {
+  return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function nowIso() { return new Date().toISOString(); }
+
+function fail(msg) {
+  const e = new Error(msg);
+  e.validation = true;
+  throw e;
+}
+
+function text(s, max = 500) {
+  return String(s ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ').trim().slice(0, max);
+}
+const longText = (s) => text(s, 5000);
+
+function optNumber(v, field) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = typeof v === 'string' ? Number(v.replace(/,/g, '').trim()) : Number(v);
+  if (!Number.isFinite(n)) fail(`${field} must be a number, got "${v}"`);
+  return n;
+}
+
+export function checkCurrency(c) {
+  const v = String(c || '').trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(v)) fail(`currency must be a 3-letter code like NOK, got "${c}"`);
+  return v;
+}
+
+function checkDate(d, field) {
+  if (d === undefined || d === null || d === '') return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(Date.parse(d))) fail(`${field} must be YYYY-MM-DD, got "${d}"`);
+  return d;
+}
+
+function checkUrl(u, field) {
+  const v = text(u, 2000);
+  if (!v) return '';
+  if (!/^https?:\/\//i.test(v)) fail(`${field} must start with http:// or https://`);
+  return v;
+}
+
+const FOLD = { 'ø': 'o', 'æ': 'ae', 'œ': 'oe', 'ß': 'ss', 'đ': 'd', 'ł': 'l', 'þ': 'th', 'ð': 'd', 'ı': 'i' };
+const norm = (s) => String(s || '').toLowerCase().replace(/[øæœßđłþðı]/g, (ch) => FOLD[ch]).normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+// Best type for a free-text word like "Restaurant" or "hiking trail". null if nothing fits.
+export function guessType(word) {
+  const w = norm(word);
+  if (!w) return null;
+  if (TYPES.includes(w)) return w;
+  for (const [t, words] of Object.entries(TYPE_WORDS)) if (words.includes(w)) return t;
+  for (const [t, words] of Object.entries(TYPE_WORDS)) if (words.some((x) => w.split(' ').includes(x) || (x.includes(' ') && w.includes(x)))) return t;
+  return null;
+}
+
+export function guessMode(word) {
+  const w = norm(word);
+  if (!w) return null;
+  if (MODES.includes(w)) return w;
+  for (const [m, words] of Object.entries(MODE_WORDS)) if (words.some((x) => w === x || w.split(' ').includes(x) || (x.includes(' ') && w.includes(x)))) return m;
+  return null;
+}
+
+// ---------- state <-> files ----------
+
+export function emptyState() {
+  return { items: [], trips: [], fx: { date: null, base: 'USD', rates: { USD: 1 } } };
+}
+
+export function stateFromFiles(files) {
+  const s = emptyState();
+  const j = (p, d) => {
+    if (files[p] == null || files[p] === '') return d;
+    try { return JSON.parse(files[p]); } catch (e) { throw new Error(`Could not parse ${p}: ${e.message}`); }
+  };
+  s.items = j('items.json', { items: [] }).items || [];
+  s.trips = j('trips.json', { trips: [] }).trips || [];
+  s.fx = Object.assign(emptyState().fx, j('fx.json', {}));
+  return s;
+}
+
+const stringify = (v) => JSON.stringify(v, null, 2) + '\n';
+
+export function filesFromState(s, { includeFx = false } = {}) {
+  const out = { 'items.json': stringify({ items: s.items }), 'trips.json': stringify({ trips: s.trips }) };
+  if (includeFx) out['fx.json'] = stringify(s.fx);
+  return out;
+}
+
+export function changedFiles(before, after) {
+  const out = {};
+  for (const [p, c] of Object.entries(after)) if (before[p] !== c) out[p] = c;
+  return out;
+}
+
+export function cloneState(s) { return JSON.parse(JSON.stringify(s)); }
+
+// ---------- lookups ----------
+
+function findBy(list, ref, what) {
+  if (ref && typeof ref === 'object') ref = ref.id;
+  const r = String(ref ?? '').trim();
+  if (!r) fail(`missing ${what}`);
+  const byId = list.find((x) => x.id === r);
+  if (byId) return byId;
+  const n = norm(r);
+  const exact = list.filter((x) => norm(x.name) === n);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) fail(`"${r}" matches several ${what}s: ${exact.map((x) => `${x.name} (${x.id})`).join(', ')}. Use the id.`);
+  const starts = list.filter((x) => norm(x.name).startsWith(n));
+  if (starts.length === 1) return starts[0];
+  const part = list.filter((x) => norm(x.name).includes(n));
+  if (part.length === 1) return part[0];
+  if (part.length > 1) fail(`"${r}" matches several ${what}s: ${part.slice(0, 8).map((x) => `${x.name} (${x.id})`).join(', ')}. Be more specific or use the id.`);
+  fail(`no ${what} called "${r}"`);
+}
+
+export const findItem = (s, ref) => findBy(s.items, ref, 'item');
+export const findTrip = (s, ref) => findBy(s.trips, ref, 'trip');
+
+// Possible duplicates of a new item: same name, and (if both have coordinates) within 2 km.
+export function duplicatesOf(s, item) {
+  const n = norm(item.name);
+  return s.items.filter((x) => x.id !== item.id && norm(x.name) === n && (!hasCoords(x) || !hasCoords(item) || distanceKm(x.location, item.location) < 2));
+}
+
+// ---------- validation ----------
+
+const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+// Builds a clean item from loose input (form, CLI flags, spreadsheet row). `base` is the
+// existing item when updating: only the fields present in `f` change.
+export function cleanItem(f, base = null, s = null) {
+  const it = base ? cloneState(base) : { id: f.id || uid('it_'), name: '', type: 'scenic', description: '', note: '', link: '', image: '', tags: [], cost: null, hours: '', location: { country: '', region: '', address: '', lat: null, lng: null }, transport: null };
+  const has = (k) => hasOwn(f, k) && f[k] !== undefined;
+  if (has('name')) it.name = text(f.name, 200);
+  if (!it.name) fail('name is required');
+  if (has('type')) {
+    const t = guessType(f.type);
+    if (!t) fail(`type must be one of ${TYPES.join(', ')}, got "${f.type}"`);
+    it.type = t;
+  }
+  if (has('description')) it.description = longText(f.description);
+  if (has('note')) it.note = longText(f.note);
+  if (has('link')) it.link = checkUrl(f.link, 'link');
+  if (has('image')) it.image = checkUrl(f.image, 'image');
+  if (has('tags')) it.tags = (Array.isArray(f.tags) ? f.tags : String(f.tags || '').split(',')).map((x) => text(x, 40).toLowerCase()).filter(Boolean);
+  if (has('hours')) {
+    it.hours = text(f.hours, 300);
+    if (it.hours && !parseHours(it.hours)) fail(`could not read opening hours "${it.hours}". Use a form like "Mo-Fr 09:00-17:00; Sa 10:00-16:00; Su off", or "24/7"`);
+  }
+
+  // cost: accept {amount, currency, note}, or flat cost / cost_amount / currency / cost_note
+  const costIn = has('cost') && f.cost && typeof f.cost === 'object' ? f.cost : null;
+  const flatAmount = has('cost_amount') ? f.cost_amount : has('cost') && !costIn ? f.cost : undefined;
+  if (costIn || flatAmount !== undefined || has('currency') || has('cost_note')) {
+    const c = Object.assign({ amount: null, currency: '', note: '' }, it.cost || {});
+    let amount = costIn ? costIn.amount : flatAmount;
+    if (amount !== undefined) {
+      if (typeof amount === 'string' && /^\s*free\s*$/i.test(amount)) amount = 0;
+      if (typeof amount === 'string') {
+        // "NOK 150", "150 kr", "£12"
+        const m = amount.match(/-?\d[\d,]*(\.\d+)?/);
+        const ccy = amount.match(/\b[A-Z]{3}\b/);
+        const sym = { '£': 'GBP', '€': 'EUR', 'RM': 'MYR', 'US$': 'USD', 'CHF': 'CHF' };
+        const symHit = Object.keys(sym).find((k) => amount.includes(k));
+        if (ccy && !c.currency) c.currency = ccy[0];
+        else if (symHit && !c.currency && !has('currency')) c.currency = sym[symHit];
+        if (!m && amount.trim()) { c.note = c.note || text(amount, 200); amount = null; } else amount = m ? m[0] : null;
+      }
+      c.amount = optNumber(amount, 'cost');
+      if (c.amount != null && c.amount < 0) fail('cost must not be negative');
+    }
+    const ccy = costIn ? costIn.currency : f.currency;
+    if (ccy !== undefined && ccy !== null && ccy !== '') c.currency = checkCurrency(ccy);
+    const cnote = costIn ? costIn.note : f.cost_note;
+    if (cnote !== undefined) c.note = text(cnote, 200);
+    if (c.amount != null && c.amount > 0 && !c.currency) fail('cost needs a currency, e.g. --currency NOK');
+    it.cost = c.amount == null && !c.note ? null : c;
+  }
+
+  // location: nested or flat
+  const locIn = has('location') && f.location && typeof f.location === 'object' ? f.location : f;
+  const loc = Object.assign({ country: '', region: '', address: '', lat: null, lng: null }, it.location || {});
+  for (const k of ['country', 'region', 'address']) if (hasOwn(locIn, k) && locIn[k] !== undefined) loc[k] = text(locIn[k], 300);
+  const latIn = hasOwn(locIn, 'lat') ? locIn.lat : undefined;
+  const lngIn = hasOwn(locIn, 'lng') ? locIn.lng : hasOwn(locIn, 'lon') ? locIn.lon : undefined;
+  if (latIn !== undefined) loc.lat = optNumber(latIn, 'lat');
+  if (lngIn !== undefined) loc.lng = optNumber(lngIn, 'lng');
+  if ((loc.lat == null) !== (loc.lng == null)) fail('give both lat and lng, or neither');
+  if (loc.lat != null && (Math.abs(loc.lat) > 90 || Math.abs(loc.lng) > 180)) fail('lat must be within ±90 and lng within ±180');
+  if (loc.lat != null) { loc.lat = Math.round(loc.lat * 1e6) / 1e6; loc.lng = Math.round(loc.lng * 1e6) / 1e6; }
+  it.location = loc;
+
+  // transport
+  if (it.type === 'transport') {
+    const tIn = has('transport') && f.transport && typeof f.transport === 'object' ? f.transport : f;
+    const t = Object.assign({ mode: '', connects: [], duration_mins: null }, it.transport || {});
+    if (hasOwn(tIn, 'mode') && tIn.mode !== undefined) {
+      const m = tIn.mode ? guessMode(tIn.mode) : '';
+      if (tIn.mode && !m) fail(`mode must be one of ${MODES.join(', ')}, got "${tIn.mode}"`);
+      t.mode = m || '';
+    }
+    if (hasOwn(tIn, 'connects') && tIn.connects !== undefined) {
+      const refs = Array.isArray(tIn.connects) ? tIn.connects : String(tIn.connects || '').split(/[;|]/);
+      t.connects = [];
+      for (const r of refs.map((x) => (typeof x === 'string' ? x.trim() : x)).filter(Boolean)) {
+        if (r === 'self' || r === it.id || (typeof r === 'string' && norm(r) === norm(it.name) && !(s && s.items.some((x) => x.id !== it.id && norm(x.name) === norm(r))))) { t.connects.push(it.id); continue; }
+        if (!s) fail('cannot resolve transport links without data');
+        const target = findItem(s, r);
+        if (target.type !== 'transport') fail(`"${target.name}" is a ${target.type}, but transport can only link to transport items`);
+        t.connects.push(target.id);
+      }
+    }
+    if (hasOwn(tIn, 'duration_mins') && tIn.duration_mins !== undefined) t.duration_mins = optNumber(tIn.duration_mins, 'duration_mins');
+    it.transport = t;
+  } else {
+    it.transport = null;
+  }
+  return it;
+}
+
+// ---------- ops ----------
+// Every change is an op. The dashboard queues ops and replays them on fresh data if
+// another device saved first, so ops carry their own ids and are idempotent.
+
+export function makeOp(op, fields) {
+  return { op, opId: uid('op_'), at: nowIso(), ...fields };
+}
+
+export function applyOp(s, o) {
+  const now = o.at || nowIso();
+  switch (o.op) {
+    case 'addItem': {
+      const id = o.item.id || (o.item.id = uid('it_'));
+      if (s.items.some((x) => x.id === id)) return; // already applied
+      const it = cleanItem(o.item, null, s);
+      it.created = now; it.updated = now; it.source = o.source || 'app';
+      s.items.push(it);
+      return it;
+    }
+    case 'updateItem': {
+      const base = findItem(s, o.ref);
+      const it = cleanItem(o.fields, base, s);
+      it.updated = now;
+      s.items[s.items.indexOf(base)] = it;
+      return it;
+    }
+    case 'deleteItem': {
+      const it = s.items.find((x) => x.id === o.ref) || (o.ref && findItem(s, o.ref));
+      s.items = s.items.filter((x) => x !== it);
+      for (const x of s.items) if (x.transport) x.transport.connects = x.transport.connects.filter((c) => c !== it.id);
+      for (const t of s.trips) t.items = t.items.filter((c) => c !== it.id);
+      return it;
+    }
+    case 'importItems': {
+      // Items are added in order; links between rows ("connects" by name) resolve
+      // against rows added earlier in the same import, so stations come before routes.
+      const added = [];
+      const deferred = [];
+      for (const raw of o.items) {
+        if (s.items.some((x) => x.id === raw.id)) continue;
+        const { connects, ...rest } = raw;
+        const it = cleanItem(rest, null, s);
+        it.created = now; it.updated = now; it.source = o.source || 'import';
+        s.items.push(it);
+        added.push(it);
+        if (connects && (Array.isArray(connects) ? connects.length : String(connects).trim())) deferred.push([it, connects]);
+      }
+      for (const [it, connects] of deferred) {
+        try { Object.assign(it, cleanItem({ connects }, it, s)); } catch (e) { it.note = `${it.note ? `${it.note}\n` : ''}Import: could not link transport (${e.message})`; }
+      }
+      return added;
+    }
+    case 'addTrip': {
+      if (s.trips.some((x) => x.id === o.id)) return;
+      const name = text(o.name, 200);
+      if (!name) fail('trip name is required');
+      const t = { id: o.id || uid('tr_'), name, note: longText(o.note), start: checkDate(o.start, 'start'), end: checkDate(o.end, 'end'), items: [], created: now, updated: now };
+      for (const r of o.items || []) { const it = findItem(s, r); if (!t.items.includes(it.id)) t.items.push(it.id); }
+      s.trips.push(t);
+      return t;
+    }
+    case 'updateTrip': {
+      const t = findTrip(s, o.ref);
+      if (o.name !== undefined) { t.name = text(o.name, 200); if (!t.name) fail('trip name is required'); }
+      if (o.note !== undefined) t.note = longText(o.note);
+      if (o.start !== undefined) t.start = checkDate(o.start, 'start');
+      if (o.end !== undefined) t.end = checkDate(o.end, 'end');
+      t.updated = now;
+      return t;
+    }
+    case 'deleteTrip': {
+      const t = findTrip(s, o.ref);
+      s.trips = s.trips.filter((x) => x !== t);
+      return t;
+    }
+    case 'addToTrip': {
+      const t = findTrip(s, o.trip);
+      const it = findItem(s, o.item);
+      if (!t.items.includes(it.id)) { t.items.push(it.id); t.updated = now; }
+      return t;
+    }
+    case 'removeFromTrip': {
+      const t = findTrip(s, o.trip);
+      const id = t.items.includes(o.item) ? o.item : findItem(s, o.item).id;
+      t.items = t.items.filter((x) => x !== id);
+      t.updated = now;
+      return t;
+    }
+    case 'moveInTrip': {
+      const t = findTrip(s, o.trip);
+      const i = t.items.indexOf(o.item);
+      const j = i + (o.by || 0);
+      if (i < 0 || j < 0 || j >= t.items.length) return t;
+      t.items.splice(i, 1);
+      t.items.splice(j, 0, o.item);
+      t.updated = now;
+      return t;
+    }
+    case 'setFx': {
+      s.fx = { date: o.fx.date, base: 'USD', rates: { USD: 1, ...o.fx.rates }, source: o.fx.source || 'frankfurter (ECB)' };
+      return s.fx;
+    }
+    default: fail(`unknown op ${o.op}`);
+  }
+}
+
+export function describeOp(o, s = null) {
+  const name = (ref, find) => { try { return s ? find(s, ref).name : ref; } catch { return ref; } };
+  switch (o.op) {
+    case 'addItem': return `Add ${o.item.type || 'item'} "${o.item.name}"`;
+    case 'updateItem': return `Update "${name(o.ref, findItem)}"`;
+    case 'deleteItem': return `Delete item ${o.name ? `"${o.name}"` : o.ref}`;
+    case 'importItems': return `Import ${o.items.length} items${o.file ? ` from ${o.file}` : ''}`;
+    case 'addTrip': return `New trip "${o.name}"`;
+    case 'updateTrip': return `Update trip "${name(o.ref, findTrip)}"`;
+    case 'deleteTrip': return `Delete trip ${o.name ? `"${o.name}"` : o.ref}`;
+    case 'addToTrip': return `Add "${name(o.item, findItem)}" to trip "${name(o.trip, findTrip)}"`;
+    case 'removeFromTrip': return `Remove "${name(o.item, findItem)}" from trip "${name(o.trip, findTrip)}"`;
+    case 'moveInTrip': return `Reorder trip "${name(o.trip, findTrip)}"`;
+    case 'setFx': return `Update exchange rates ${o.fx.date}`;
+    default: return o.op;
+  }
+}
+
+// ---------- geography ----------
+
+export const hasCoords = (it) => it && it.location && it.location.lat != null && it.location.lng != null;
+
+export function distanceKm(a, b) {
+  const R = 6371;
+  const rad = (d) => (d * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+// Estimated minutes to cover a straight-line distance by one mode.
+export function legMinutes(km, mode) {
+  const m = MODE_SPEED[mode];
+  if (!m) return Infinity;
+  if (km < 0.05) return 0;
+  return m.wait + (km * m.detour / m.speed) * 60;
+}
+
+function bestLeg(km, modes) {
+  let best = { mins: Infinity, mode: null };
+  for (const m of modes) {
+    if (!(m in MIN_DIRECT_KM) || km < MIN_DIRECT_KM[m]) continue;
+    const mins = legMinutes(km, m);
+    if (mins < best.mins) best = { mins, mode: m };
+  }
+  return best;
+}
+
+// Travel times from `origin` ({lat,lng}) to every item with coordinates, using the allowed modes.
+// Combines a direct trip with your own transport network: transport items that link stops
+// (e.g. a "Glacier Express" train linking Chur, St. Moritz and Zermatt) are used as routes,
+// with their duration_mins if set. Returns Map(itemId -> {mins, mode, via}).
+export function travelTimes(s, origin, modes = ['walk', 'car']) {
+  modes = modes.filter((m) => MODE_SPEED[m]);
+  const local = modes.filter((m) => LOCAL_MODES.includes(m));
+  const access = local.length ? local : ['walk'];
+  const byId = new Map(s.items.map((x) => [x.id, x]));
+
+  // Graph nodes: transport items with coordinates ("stops").
+  const stops = s.items.filter((x) => x.type === 'transport' && hasCoords(x));
+  const edges = new Map(stops.map((x) => [x.id, []]));
+  for (const route of s.items) {
+    const t = route.transport;
+    if (route.type !== 'transport' || !t || !t.mode || !modes.includes(t.mode)) continue;
+    // A route links its stops in order; a stop that is itself a route also links to its own location.
+    const seq = [...new Set(t.connects.filter((id) => id !== route.id))].map((id) => byId.get(id)).filter(hasCoords);
+    if (hasCoords(route) && !seq.includes(route)) seq.unshift(route);
+    if (seq.length < 2) continue;
+    const legs = [];
+    for (let i = 0; i < seq.length - 1; i++) legs.push(distanceKm(seq[i].location, seq[i + 1].location));
+    const total = legs.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < seq.length - 1; i++) {
+      const mins = t.duration_mins && total > 0 ? (t.duration_mins * legs[i]) / total : legMinutes(legs[i], t.mode);
+      for (const [a, b] of [[seq[i], seq[i + 1]], [seq[i + 1], seq[i]]]) {
+        if (!edges.has(a.id)) edges.set(a.id, []);
+        edges.get(a.id).push({ to: b.id, mins, mode: t.mode, via: route.name });
+      }
+    }
+  }
+
+  // Dijkstra from origin over stops. O(n^2) is fine for a personal list.
+  const nodes = [...edges.keys()].map((id) => byId.get(id));
+  const dist = new Map();
+  const how = new Map();
+  for (const n of nodes) {
+    const leg = bestLeg(distanceKm(origin, n.location), access);
+    dist.set(n.id, leg.mins);
+    how.set(n.id, { mode: leg.mode, via: null });
+  }
+  const done = new Set();
+  for (;;) {
+    let u = null;
+    for (const n of nodes) if (!done.has(n.id) && (u === null || dist.get(n.id) < dist.get(u))) u = n.id;
+    if (u === null || dist.get(u) === Infinity) break;
+    done.add(u);
+    for (const e of edges.get(u) || []) {
+      const d = dist.get(u) + e.mins;
+      if (d < dist.get(e.to)) { dist.set(e.to, d); how.set(e.to, { mode: e.mode, via: e.via }); }
+    }
+  }
+
+  const out = new Map();
+  for (const it of s.items) {
+    if (!hasCoords(it)) continue;
+    const km0 = distanceKm(origin, it.location);
+    let best = { ...bestLeg(km0, km0 <= 2 && !modes.includes('walk') ? [...modes, 'walk'] : modes), via: null };
+    for (const n of nodes) {
+      const base = dist.get(n.id);
+      if (base === Infinity || !how.get(n.id).via) continue; // only stops reached through a route add anything
+      const leg = bestLeg(distanceKm(n.location, it.location), access);
+      if (base + leg.mins < best.mins) best = { mins: base + leg.mins, mode: how.get(n.id).mode, via: how.get(n.id).via };
+    }
+    if (best.mins < Infinity) out.set(it.id, { mins: Math.round(best.mins), mode: best.mode, via: best.via });
+  }
+  return out;
+}
+
+// ---------- opening hours ----------
+// Supports the common part of the OpenStreetMap format:
+//   "24/7"   "Mo-Fr 09:00-17:00; Sa 10:00-14:00; Su off"   "Tu,Th 10:00-12:00,13:00-18:00"
+//   "Jun-Aug Mo-Su 10:00-18:00; Sep-May Sa,Su 11:00-15:00"
+// Later rules override earlier ones for the days they name.
+
+const DAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function expandRange(spec, names) {
+  const out = new Set();
+  for (const part of spec.split(',')) {
+    const [a, b] = part.split('-').map((x) => names.findIndex((n) => n.toLowerCase() === x.trim().slice(0, n.length).toLowerCase() && x.trim().length <= n.length + 6));
+    if (a < 0 || (b !== undefined && b < 0)) return null;
+    if (b === undefined) { out.add(a); continue; }
+    for (let i = a; ; i = (i + 1) % names.length) { out.add(i); if (i === b) break; }
+  }
+  return out;
+}
+
+export function parseHours(str) {
+  const src = String(str || '').trim();
+  if (!src) return null;
+  if (/^24\/7$/.test(src)) return { always: true, rules: [] };
+  const rules = [];
+  for (let raw of src.split(';').map((x) => x.trim()).filter(Boolean)) {
+    let months = null, days = null;
+    const mm = raw.match(/^((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*(?:\s*[-,]\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*)*)\s*:?\s*/i);
+    if (mm) { months = expandRange(mm[1].replace(/\s+/g, ''), MONTHS); if (!months) return null; raw = raw.slice(mm[0].length); }
+    const dm = raw.match(/^((?:Mo|Tu|We|Th|Fr|Sa|Su)(?:\s*[-,]\s*(?:Mo|Tu|We|Th|Fr|Sa|Su))*)\s*/i);
+    if (dm) { days = expandRange(dm[1].replace(/\s+/g, ''), DAYS); if (!days) return null; raw = raw.slice(dm[0].length); }
+    raw = raw.trim();
+    let spans;
+    if (/^(off|closed)$/i.test(raw)) spans = [];
+    else if (/^24\/7$/.test(raw) || /^00:00-24:00$/.test(raw)) spans = [[0, 1440]];
+    else {
+      spans = [];
+      for (const p of raw.split(',').map((x) => x.trim())) {
+        const t = p.match(/^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\+?$/);
+        if (!t) return null;
+        const a = +t[1] * 60 + +t[2];
+        let b = +t[3] * 60 + +t[4];
+        if (a > 1440 || b > 1440 + 720) return null;
+        if (b <= a) b += 1440; // past midnight
+        spans.push([a, b]);
+      }
+    }
+    if (!months && !days && !spans.length && !/^(off|closed)$/i.test(raw)) return null;
+    rules.push({ months, days, spans });
+  }
+  return rules.length ? { always: false, rules } : null;
+}
+
+// true / false, or null when the hours are unknown or unreadable.
+// `when` is {day: 0..6 (Mon=0), minutes: 0..1439, month: 0..11}.
+export function isOpen(hoursStr, when) {
+  const h = parseHours(hoursStr);
+  if (!h) return null;
+  if (h.always) return true;
+  const spansFor = (day) => {
+    let spans = null;
+    for (const r of h.rules) {
+      if (r.months && !r.months.has(when.month)) continue;
+      if (r.days && !r.days.has(day)) continue;
+      spans = r.spans;
+    }
+    return spans || [];
+  };
+  if (spansFor(when.day).some(([a, b]) => when.minutes >= a && when.minutes < b)) return true;
+  const prev = (when.day + 6) % 7; // spans from yesterday that run past midnight
+  return spansFor(prev).some(([a, b]) => b > 1440 && when.minutes + 1440 < b);
+}
+
+export function whenFromDate(d = new Date()) {
+  return { day: (d.getDay() + 6) % 7, minutes: d.getHours() * 60 + d.getMinutes(), month: d.getMonth() };
+}
+
+// ---------- money ----------
+
+export function convert(amount, from, to, fx) {
+  if (amount == null) return null;
+  if (!from || from === to) return amount;
+  const r = fx && fx.rates;
+  if (!r || !r[from] || !r[to]) return null;
+  return (amount / r[from]) * r[to];
+}
+
+// Cost in `ccy`, or null if unknown / no rate. Free is 0.
+export function costIn(it, ccy, fx) {
+  if (!it.cost || it.cost.amount == null) return null;
+  if (it.cost.amount === 0) return 0;
+  return convert(it.cost.amount, it.cost.currency, ccy, fx);
+}
+
+// ---------- search ----------
+// One search used by both the dashboard and the CLI, so "what is there to do near X"
+// gives the same answer in WhatsApp as on the map.
+//
+// q: words matched against name, description, note, tags, place
+// types: [type]; country, region: text match; trip: trip ref (only its items)
+// maxCost + costCurrency (+ fx): keep items that cost at most this (unknown cost kept unless knownCostOnly)
+// free: only free items
+// openAt: {day, minutes, month} keep items open then (unknown hours kept unless knownHoursOnly)
+// near: {lat,lng}; withinKm: straight-line radius; withinMins + modes: estimated travel time
+// sort: 'name' | 'distance' | 'time' | 'cost' (default: time/distance when near, else name)
+export function search(s, f = {}) {
+  let list = s.items.slice();
+  const words = norm(f.q).split(' ').filter(Boolean);
+  if (words.length) {
+    list = list.filter((it) => {
+      const hay = norm([it.name, it.description, it.note, (it.tags || []).join(' '), it.location.country, it.location.region, it.location.address, it.type, it.transport?.mode].join(' '));
+      return words.every((w) => hay.includes(w));
+    });
+  }
+  if (f.types && f.types.length) list = list.filter((it) => f.types.includes(it.type));
+  if (f.country) list = list.filter((it) => norm(it.location.country).includes(norm(f.country)));
+  if (f.region) list = list.filter((it) => norm(it.location.region).includes(norm(f.region)) || norm(it.location.address).includes(norm(f.region)));
+  if (f.trip) { const t = findTrip(s, f.trip); list = list.filter((it) => t.items.includes(it.id)); }
+  if (f.free) list = list.filter((it) => it.cost && it.cost.amount === 0);
+  if (f.maxCost != null && f.maxCost !== '') {
+    const max = Number(f.maxCost);
+    list = list.filter((it) => {
+      const c = costIn(it, f.costCurrency || it.cost?.currency, f.fx || s.fx);
+      return c == null ? !f.knownCostOnly : c <= max + 1e-9;
+    });
+  }
+  const open = new Map();
+  if (f.openAt) {
+    for (const it of list) open.set(it.id, isOpen(it.hours, f.openAt));
+    list = list.filter((it) => (open.get(it.id) === null ? !f.knownHoursOnly : open.get(it.id)));
+  }
+  let rows = list.map((it) => ({ item: it, km: null, mins: null, mode: null, via: null, open: open.has(it.id) ? open.get(it.id) : null }));
+  if (f.near) {
+    const times = f.withinMins || f.sort === 'time' ? travelTimes(s, f.near, f.modes && f.modes.length ? f.modes : ['walk', 'car']) : null;
+    rows = rows.filter((r) => hasCoords(r.item)).map((r) => {
+      r.km = distanceKm(f.near, r.item.location);
+      if (times && times.has(r.item.id)) Object.assign(r, times.get(r.item.id));
+      return r;
+    });
+    if (f.withinKm) rows = rows.filter((r) => r.km <= Number(f.withinKm));
+    if (f.withinMins) rows = rows.filter((r) => r.mins != null && r.mins <= Number(f.withinMins));
+  }
+  const sort = f.sort || (f.near ? (f.withinMins ? 'time' : 'distance') : 'name');
+  const cmp = {
+    name: (a, b) => a.item.name.localeCompare(b.item.name),
+    distance: (a, b) => (a.km ?? Infinity) - (b.km ?? Infinity),
+    time: (a, b) => (a.mins ?? Infinity) - (b.mins ?? Infinity) || (a.km ?? Infinity) - (b.km ?? Infinity),
+    cost: (a, b) => (costIn(a.item, f.costCurrency || 'USD', f.fx || s.fx) ?? Infinity) - (costIn(b.item, f.costCurrency || 'USD', f.fx || s.fx) ?? Infinity),
+  }[sort] || ((a, b) => a.item.name.localeCompare(b.item.name));
+  rows.sort(cmp);
+  return rows;
+}
+
+// Items a trip refers to, in trip order (missing ones skipped).
+export function tripItems(s, trip) {
+  const t = typeof trip === 'object' ? trip : findTrip(s, trip);
+  return t.items.map((id) => s.items.find((x) => x.id === id)).filter(Boolean);
+}
+
+// Transport links to draw on a map: [{from, to, mode, name}] between items with coordinates.
+export function transportLines(s, items = s.items) {
+  const ids = new Set(items.map((x) => x.id));
+  const byId = new Map(s.items.map((x) => [x.id, x]));
+  const out = [];
+  for (const r of s.items) {
+    const t = r.transport;
+    if (r.type !== 'transport' || !t || !t.connects.length) continue;
+    const seq = t.connects.filter((id) => id !== r.id).map((id) => byId.get(id)).filter(hasCoords);
+    if (hasCoords(r) && !seq.includes(r)) seq.unshift(r);
+    for (let i = 0; i < seq.length - 1; i++) {
+      if (!ids.has(seq[i].id) && !ids.has(seq[i + 1].id) && !ids.has(r.id)) continue;
+      out.push({ from: seq[i].location, to: seq[i + 1].location, mode: t.mode, name: r.name });
+    }
+  }
+  return out;
+}
+
+export function describeCost(it) {
+  if (!it.cost) return '';
+  const { amount, currency, note } = it.cost;
+  const a = amount === 0 ? 'Free' : amount != null ? `${currency} ${Number(amount).toLocaleString('en-GB', { maximumFractionDigits: 2 })}` : '';
+  return [a, note].filter(Boolean).join(' · ');
+}
+
+export function describePlace(it) {
+  const l = it.location || {};
+  return [l.region, l.country].filter(Boolean).join(', ');
+}
+
+export function formatMins(m) {
+  if (m == null) return '';
+  if (m < 60) return `${Math.round(m)} min`;
+  const h = Math.floor(m / 60), r = Math.round(m % 60);
+  return r ? `${h} h ${r} min` : `${h} h`;
+}
+
+// ---------- spreadsheet import ----------
+// Maps loose column headers to item fields.
+export const COLUMN_GUESSES = {
+  name: ['name', 'title', 'place', 'attraction', 'what', 'item', 'thing'],
+  type: ['type', 'category', 'kind', 'cat'],
+  description: ['description', 'desc', 'details', 'about', 'summary'],
+  note: ['note', 'notes', 'comment', 'comments', 'remarks', 'tips', 'my notes'],
+  link: ['link', 'url', 'website', 'web', 'site', 'booking'],
+  image: ['image', 'photo', 'picture', 'img', 'image url'],
+  cost: ['cost', 'price', 'fee', 'entry', 'admission', 'ticket', 'entrance fee', 'cost amount'],
+  currency: ['currency', 'ccy', 'cur'],
+  cost_note: ['cost note', 'price note', 'cost notes'],
+  hours: ['hours', 'opening hours', 'open', 'opening', 'opening times', 'times'],
+  country: ['country', 'nation'],
+  region: ['region', 'city', 'town', 'area', 'state', 'province', 'county', 'location'],
+  address: ['address', 'addr', 'street'],
+  lat: ['lat', 'latitude'],
+  lng: ['lng', 'lon', 'long', 'longitude'],
+  coords: ['coords', 'coordinates', 'coord', 'gps', 'lat lng', 'latlng', 'lat long'],
+  tags: ['tags', 'tag', 'keywords', 'labels'],
+  mode: ['mode', 'transport mode', 'by'],
+  connects: ['connects', 'links', 'stops', 'route', 'connects to', 'link to'],
+  duration_mins: ['duration', 'duration mins', 'minutes', 'travel time', 'mins'],
+};
+export const IMPORT_FIELDS = Object.keys(COLUMN_GUESSES);
+
+export function guessColumns(headers) {
+  const map = {};
+  const used = new Set();
+  for (const pass of ['exact', 'contains']) {
+    for (const [field, words] of Object.entries(COLUMN_GUESSES)) {
+      if (map[field] != null) continue;
+      const i = headers.findIndex((h, idx) => {
+        if (used.has(idx)) return false;
+        const n = norm(h);
+        return pass === 'exact' ? words.includes(n) : words.some((w) => w.length > 3 && n.includes(w));
+      });
+      if (i >= 0) { map[field] = i; used.add(i); }
+    }
+  }
+  return map;
+}
+
+// Turns spreadsheet rows into loose item input. `map` is {field: columnIndex}.
+// `defaultType` is used when the type column is empty or unrecognised.
+export function rowsToItems(rows, map, { defaultType = 'scenic', defaultCurrency = '' } = {}) {
+  const out = [];
+  const problems = [];
+  rows.forEach((row, n) => {
+    const get = (f) => (map[f] == null || map[f] === '' ? undefined : row[map[f]]);
+    const v = (f) => { const x = get(f); return x == null ? undefined : String(x).trim(); };
+    const name = v('name');
+    if (!name) return;
+    const raw = { id: uid('it_'), name, type: guessType(v('type')) || defaultType };
+    for (const f of ['description', 'note', 'hours', 'country', 'region', 'address', 'tags', 'mode', 'connects', 'duration_mins', 'cost_note']) if (v(f)) raw[f] = v(f);
+    if (raw.type === 'transport' && !raw.mode && guessMode(v('type'))) raw.mode = guessMode(v('type'));
+    const link = v('link'); if (link) raw.link = /^https?:\/\//i.test(link) ? link : `https://${link}`;
+    const image = v('image'); if (image && /^https?:\/\//i.test(image)) raw.image = image;
+    const cost = get('cost'); if (cost !== undefined && String(cost).trim() !== '') raw.cost = typeof cost === 'number' ? cost : String(cost).trim();
+    const ccy = v('currency') || defaultCurrency; if (ccy) raw.currency = ccy;
+    let lat = v('lat'), lng = v('lng');
+    const coords = v('coords');
+    if ((!lat || !lng) && coords) { const m = coords.match(/(-?\d+(?:\.\d+)?)\s*[,; ]\s*(-?\d+(?:\.\d+)?)/); if (m) { lat = m[1]; lng = m[2]; } }
+    if (lat && lng) { raw.lat = lat; raw.lng = lng; }
+    const check = (r) => { const { connects, ...rest } = r; cleanItem(rest, null, null); };
+    const fieldOf = (msg) => {
+      if (/opening hours/.test(msg)) return ['hours'];
+      if (/^(lat|give both lat)/.test(msg)) return ['lat', 'lng'];
+      if (/currency/.test(msg)) return ['currency'];
+      const m = msg.match(/^(\w+)/);
+      return m ? [m[1]] : [];
+    };
+    for (let tries = 0; tries < 6; tries++) {
+      try { check(raw); out.push(raw); return; } catch (e) {
+        const fields = fieldOf(e.message).filter((f) => f in raw && f !== 'name');
+        if (!fields.length) { problems.push(`Row ${n + 2} (${name}) skipped: ${e.message}`); return; }
+        problems.push(`Row ${n + 2} (${name}): ${e.message}. Kept the row without it.`);
+        for (const f of fields) {
+          if (f === 'hours') raw.note = [raw.note, `Hours: ${raw.hours}`].filter(Boolean).join('\n');
+          if (f === 'cost') raw.cost_note = String(raw.cost);
+          if (f === 'currency' && raw.cost != null) { raw.cost_note = `${raw.cost} ${raw.currency}`; delete raw.cost; }
+          delete raw[f];
+        }
+      }
+    }
+  });
+  return { items: out, problems };
+}
