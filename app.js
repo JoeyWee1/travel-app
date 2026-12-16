@@ -239,6 +239,7 @@ function renderExplore(main) {
   main.innerHTML = `
     <div class="explore">
       <aside class="card filters" id="filters">
+        <div class="sheet-head"><h2>Filters</h2><button class="primary" data-action="closeFilters" id="filters-done">Show places</button></div>
         <h3>Search</h3>
         <input id="f-q" type="search" placeholder="Name, note, tag, place…" value="${esc(filters.q)}" autocomplete="off">
         <h3>Type</h3>
@@ -267,6 +268,7 @@ function renderExplore(main) {
         <div class="row" style="margin-top:12px"><button data-action="resetFilters">Reset filters</button></div>
       </aside>
       <section>
+        <div class="mobile-bar"><button data-action="openFilters" id="filters-btn">Filters</button><input id="m-q" type="search" placeholder="Search places…" value="${esc(filters.q)}" autocomplete="off"></div>
         <div id="map" class="map"></div>
         <div class="legend">${core.TYPES.map((t) => `<span class="typebadge t-${t}">${TYPE_LABEL[t]}</span>`).join('')}</div>
         <div class="legend lines-legend" id="lines-legend" hidden></div>
@@ -308,6 +310,10 @@ function renderExplore(main) {
     el.addEventListener(el.type === 'search' || el.type === 'number' ? 'input' : 'change', () => { filters[key] = fn(el); filtersChanged(); });
   };
   onInput('f-q', 'q');
+  const mq = document.getElementById('m-q');
+  if (mq) mq.addEventListener('input', () => { filters.q = mq.value; const fq = document.getElementById('f-q'); if (fq) fq.value = mq.value; filtersChanged(); });
+  const fq0 = document.getElementById('f-q');
+  if (fq0 && mq) fq0.addEventListener('input', () => { mq.value = fq0.value; });
   onInput('f-country', 'country');
   onInput('f-maxcost', 'maxCost');
   onInput('f-ccy', 'costCcy');
@@ -329,6 +335,10 @@ function renderExplore(main) {
 }
 
 let typingTimer = null;
+function activeFilterCount() {
+  return [filters.q, filters.types.length, filters.country, filters.free, filters.maxCost !== '', filters.open !== 'any', filters.near, filters.noCoords].filter(Boolean).length;
+}
+
 function filtersChanged() {
   saveLS(LS.filters, filters);
   if (explore) explore.fit = true;
@@ -450,6 +460,10 @@ function updateResults() {
   }
 
   const noCoords = rows.filter((r) => !core.hasCoords(r.item)).length;
+  const fb = document.getElementById('filters-btn');
+  if (fb) { const n = activeFilterCount(); fb.textContent = n ? `Filters (${n})` : 'Filters'; fb.classList.toggle('on', n > 0); }
+  const fd = document.getElementById('filters-done');
+  if (fd) fd.textContent = `Show ${rows.length} ${rows.length === 1 ? 'place' : 'places'}`;
   const shown = rows.slice(0, 300);
   const fxNote = filters.maxCost !== '' && !fx().date ? '<p class="muted small">Exchange rates not loaded yet, so items priced in other currencies are kept as unknown cost.</p>' : '';
   $('#results').innerHTML = `
@@ -929,6 +943,8 @@ document.addEventListener('click', (e) => {
       case 'clearNear': filters.near = null; filters.withinKm = ''; filters.withinMins = ''; saveLS(LS.filters, filters); fitNext = true; render(); break;
       case 'resetFilters': filters = { ...DEFAULT_FILTERS }; saveLS(LS.filters, filters); fitNext = true; render(); break;
       case 'openItem': openItem(id); break;
+      case 'openFilters': document.body.classList.add('filters-open'); break;
+      case 'closeFilters': document.body.classList.remove('filters-open'); if (explore) setTimeout(() => explore.map.invalidateSize(), 50); break;
       case 'toggleNoCoords': filters.noCoords = !filters.noCoords; saveLS(LS.filters, filters); render(); break;
       case 'addItem': itemForm(); break;
       case 'editItem': itemForm(id); break;
