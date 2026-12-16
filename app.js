@@ -494,8 +494,8 @@ function renderList() {
 function resultRow(r) {
   const it = r.item;
   const meta = [core.describePlace(it), core.describeCost(it)].filter(Boolean).join(' · ');
-  const side = r.fix ? ['<span class="pos">Set location →</span>'] : [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
-  return `<button class="result t-${it.type}" data-action="${r.fix ? 'editItem' : 'openItem'}" data-id="${it.id}">
+  const side = r.fix ? ['<span class="neg">No map pin</span>'] : [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
+  return `<button class="result t-${it.type}" data-action="openItem" data-id="${it.id}">
     ${it.image ? `<img class="thumb" src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${esc(it.name.charAt(0).toUpperCase())}</span>`}
     <span><span class="title">${esc(it.name)}</span><br><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${modeName(it.transport.mode)}` : ''}</span>${meta ? `<span class="meta"> · ${esc(meta)}</span>` : ''}
       ${it.description ? `<br><span class="meta">${esc(it.description.slice(0, 140))}${it.description.length > 140 ? '…' : ''}</span>` : ''}</span>
@@ -763,7 +763,7 @@ function missingCoordsHtml() {
   const miss = state.items.filter((it) => !core.hasCoords(it)).sort((a, b) => a.name.localeCompare(b.name));
   return `<h2 style="margin-top:22px">Places missing coordinates (${miss.length})</h2>
     <section class="card results">
-      ${miss.length ? `<p class="muted small">These aren't on the map yet. Click one to edit it, then use “Find on map” or type the latitude and longitude.</p>${miss.map((it) => resultRow({ item: it, fix: true })).join('')}` : '<p class="muted">Every place has a map pin.</p>'}
+      ${miss.length ? `<p class="muted small">These aren't on the map yet. Click one to see its details, then Edit (use “Find on map” or type the latitude and longitude) or Delete it.</p>${miss.map((it) => resultRow({ item: it, fix: true })).join('')}` : '<p class="muted">Every place has a map pin.</p>'}
     </section>`;
 }
 
