@@ -19,23 +19,28 @@
 // Trip: { id, name, note, start, end, items: [itemId], created, updated }
 
 export const TYPES = ['scenic', 'curiosity', 'active', 'museum', 'experience', 'transport', 'hotel', 'food'];
-export const MODES = ['walk', 'bus', 'train', 'ferry', 'car', 'plane'];
+export const MODES = ['walk', 'bus', 'tram', 'metro', 'train', 'funicular', 'cable_car', 'ferry', 'car', 'plane'];
+export const MODE_LABEL = { walk: 'Walk', bus: 'Bus', tram: 'Tram', metro: 'Metro', train: 'Train', funicular: 'Funicular', cable_car: 'Cable car', ferry: 'Ferry', car: 'Car', plane: 'Plane' };
 
 // Rough door-to-door speeds used for travel time estimates.
 //   speed km/h, detour = road/track distance per straight-line km, wait = fixed minutes added
 export const MODE_SPEED = {
   walk: { speed: 4.5, detour: 1.25, wait: 0 },
   bus: { speed: 35, detour: 1.35, wait: 10 },
+  tram: { speed: 18, detour: 1.3, wait: 5 },
+  metro: { speed: 32, detour: 1.25, wait: 5 },
+  funicular: { speed: 10, detour: 1.0, wait: 10 },
+  cable_car: { speed: 15, detour: 1.0, wait: 10 },
   train: { speed: 70, detour: 1.25, wait: 10 },
   ferry: { speed: 25, detour: 1.15, wait: 20 },
   car: { speed: 60, detour: 1.3, wait: 5 },
   plane: { speed: 650, detour: 1.05, wait: 120 },
 };
 // Shortest straight-line trip each mode is used for directly (no one takes a train 1 km).
-// Ferries only count along your own saved ferry links.
-const MIN_DIRECT_KM = { walk: 0, car: 0, bus: 1, train: 15, plane: 300 };
+// Ferries, funiculars and cable cars only count along your own saved links.
+const MIN_DIRECT_KM = { walk: 0, car: 0, bus: 1, tram: 0.5, metro: 1, train: 15, plane: 300 };
 // Modes that can take you from a station or stop to the place itself.
-const LOCAL_MODES = ['walk', 'bus', 'car'];
+const LOCAL_MODES = ['walk', 'bus', 'tram', 'metro', 'car'];
 
 // Words in imported spreadsheets (or typed by the agent) mapped to a type.
 const TYPE_WORDS = {
@@ -44,12 +49,17 @@ const TYPE_WORDS = {
   active: ['active', 'hike', 'hiking', 'walk', 'trail', 'climb', 'ski', 'skiing', 'bike', 'cycling', 'kayak', 'sport', 'swim', 'adventure', 'outdoor'],
   museum: ['museum', 'gallery', 'exhibition', 'art'],
   experience: ['experience', 'tour', 'show', 'event', 'festival', 'market', 'activity', 'class', 'concert', 'spa', 'shopping', 'nightlife'],
-  transport: ['transport', 'train', 'rail', 'railway', 'station', 'bus', 'ferry', 'boat', 'cruise', 'flight', 'plane', 'airport', 'port', 'car', 'drive', 'cable car', 'funicular'],
+  transport: ['transport', 'train', 'rail', 'railway', 'station', 'bus', 'tram', 'metro', 'subway', 'ferry', 'boat', 'flight', 'plane', 'airport', 'port', 'cable car', 'gondola', 'funicular', 'ropeway'],
   hotel: ['hotel', 'hostel', 'accommodation', 'stay', 'lodging', 'airbnb', 'cabin', 'camp', 'campsite', 'b&b', 'inn', 'guesthouse'],
   food: ['food', 'restaurant', 'cafe', 'café', 'bar', 'pub', 'bakery', 'eat', 'eating', 'drink', 'dining', 'street food', 'brewery', 'coffee'],
 };
+// Checked in this order, so "aerial tramway" is a cable car before it can look like a tram.
 const MODE_WORDS = {
-  walk: ['walk', 'foot', 'walking'], bus: ['bus', 'coach', 'tram'], train: ['train', 'rail', 'railway', 'metro', 'subway', 'funicular', 'cable car'],
+  cable_car: ['cable car', 'cable_car', 'cablecar', 'gondola', 'aerial tramway', 'aerial lift', 'ropeway', 'cableway', 'chairlift', 'chair lift', 'luftseilbahn', 'seilbahn', 'telepherique', 'téléphérique'],
+  funicular: ['funicular', 'cliff railway', 'standseilbahn', 'funiculaire', 'incline'],
+  metro: ['metro', 'subway', 'underground', 'u-bahn', 'u bahn', 'tube'],
+  tram: ['tram', 'tramway', 'streetcar', 'light rail', 'trolley'],
+  walk: ['walk', 'foot', 'walking'], bus: ['bus', 'coach', 'shuttle'], train: ['train', 'rail', 'railway'],
   ferry: ['ferry', 'boat', 'cruise', 'ship'], car: ['car', 'drive', 'driving', 'taxi'], plane: ['plane', 'flight', 'fly', 'air', 'airport'],
 };
 
@@ -114,8 +124,8 @@ export function guessType(word) {
 export function guessMode(word) {
   const w = norm(word);
   if (!w) return null;
-  if (MODES.includes(w)) return w;
-  for (const [m, words] of Object.entries(MODE_WORDS)) if (words.some((x) => w === x || w.split(' ').includes(x) || (x.includes(' ') && w.includes(x)))) return m;
+  if (MODES.includes(w.replace(' ', '_'))) return w.replace(' ', '_');
+  for (const [m, words] of Object.entries(MODE_WORDS)) if (words.some((x) => w === norm(x) || w.split(' ').includes(norm(x)) || (norm(x).includes(' ') && w.includes(norm(x))))) return m;
   return null;
 }
 
