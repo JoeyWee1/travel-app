@@ -193,10 +193,90 @@ function findBy(list, ref, what) {
 export const findItem = (s, ref) => findBy(s.items, ref, 'item');
 export const findTrip = (s, ref) => findBy(s.trips, ref, 'trip');
 
-// Possible duplicates of a new item: same name, and (if both have coordinates) within 2 km.
+// ---------- duplicate check ----------
+// A new place is checked against saved ones by name similarity AND distance.
+//   'same':    same name (after folding accents/punctuation) and close by, or no coordinates to compare.
+//   'similar': name close enough (typo, extra word like "Museum", reordered words) and close by.
+//              A different type needs a closer name.
+// Places: "close by" is 2 km for the same name, 1 km for a similar name.
+// Transport stops follow the stop rule: same mode, and within 200 m. A station and a
+// ferry pier, or two different stations near each other, stay separate.
+const NAME_FILLER = new Set(['the', 'a', 'an', 'of', 'and', 'at', 'in', 'on', 'de', 'du', 'des', 'la', 'le', 'les', 'el', 'los', 'di', 'del', 'der', 'die', 'das', 'von', 'van']);
+const NAME_GENERIC = new Set(['museum', 'musee', 'museo', 'gallery', 'park', 'national', 'garden', 'gardens', 'church', 'cathedral', 'temple', 'shrine', 'castle', 'palace', 'tower', 'bridge', 'lake', 'mount', 'mt', 'mountain', 'beach', 'falls', 'waterfall', 'hotel', 'restaurant', 'cafe', 'bar', 'station', 'stop', 'pier', 'port', 'airport', 'square', 'market', 'street', 'st', 'road', 'centre', 'center', 'city', 'old', 'town', 'view', 'point', 'lookout', 'trail', 'walk', 'track', 'house']);
+const nameWords = (s) => norm(s).split(' ').filter((w) => w && !NAME_FILLER.has(w)).map((w) => (w === 'saint' ? 'st' : w === 'mount' ? 'mt' : w));
+
+function editDistance(a, b) {
+  if (a === b) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+// 0..1: how alike two place names are. 1 = same name after folding.
+export function nameSimilarity(a, b) {
+  const wa = nameWords(a), wb = nameWords(b);
+  if (!wa.length || !wb.length) return 0;
+  const ja = wa.join(' '), jb = wb.join(' ');
+  if (ja === jb) return 1;
+  // Typos: character edits over the whole name, and the same words in another order.
+  const edit = (x, y) => 1 - editDistance(x, y) / Math.max(x.length, y.length);
+  let score = Math.max(edit(ja, jb), edit([...wa].sort().join(' '), [...wb].sort().join(' ')));
+  // Same distinctive words, spaced differently ("Senso-ji" vs "Sensoji Temple").
+  const da = wa.filter((w) => !NAME_GENERIC.has(w)), db = wb.filter((w) => !NAME_GENERIC.has(w));
+  if (da.length && da.join('') === db.join('')) score = Math.max(score, 0.95);
+  // Extra words: every word of the shorter name is in the longer one ("Louvre" vs
+  // "Musée du Louvre", "Sky Tower" vs "Auckland Sky Tower"), allowing a small typo per word.
+  // "Tokyo Tower" vs "Tokyo Skytree" doesn't count: "tower" is missing.
+  const [short, long] = wa.length <= wb.length ? [wa, wb] : [wb, wa];
+  const wordMatch = (w) => long.some((x) => x === w || (w.length >= 5 && x.length >= 5 && edit(w, x) >= 0.8));
+  if (short.some((w) => !NAME_GENERIC.has(w) && w.length >= 3) && short.every(wordMatch)) score = Math.max(score, 0.9);
+  return Math.round(score * 100) / 100;
+}
+
+// Every saved place that might be the same as `item`, best match first:
+// [{ item, match: 'same' | 'similar', similarity, km }]
+export function similarItems(s, item) {
+  const isStop = (x) => x.type === 'transport';
+  const out = [];
+  for (const x of s.items) {
+    if (x.id === item.id || !x.name) continue;
+    if (isStop(x) !== isStop(item)) continue;
+    const mx = x.transport?.mode, mi = item.transport?.mode;
+    if (isStop(item) && mx && mi && mx !== mi) continue;
+    const sim = nameSimilarity(x.name, item.name);
+    // A different type needs a closer name: "Times Square" (scenic) isn't "Times Square Ball Drop" (experience).
+    if (sim < (x.type === item.type ? 0.8 : 0.95)) continue;
+    const km = hasCoords(x) && hasCoords(item) ? distanceKm(x.location, item.location) : null;
+    let match = null;
+    if (isStop(item)) {
+      // Stop rule: same name and same place (~200 m). Similar names only with coordinates.
+      if (km != null ? km <= 0.2 : sim === 1) match = sim === 1 ? 'same' : 'similar';
+    } else if (km == null) {
+      // Nothing to measure: same name, or a very close name in the same country.
+      const cx = norm(x.location?.country), ci = norm(item.location?.country);
+      if (sim === 1) match = 'same';
+      else if (sim >= 0.9 && (!cx || !ci || cx === ci)) match = 'similar';
+    } else if (sim === 1 && km < 2) match = 'same';
+    else if (km < 1) match = 'similar';
+    if (match) out.push({ item: x, match, similarity: sim, km: km == null ? null : Math.round(km * 1000) / 1000 });
+  }
+  return out.sort((a, b) => (a.match === b.match ? 0 : a.match === 'same' ? -1 : 1) || b.similarity - a.similarity || (a.km ?? 99) - (b.km ?? 99));
+}
+
+// Places that are almost certainly the same as `item` (same name, same place).
 export function duplicatesOf(s, item) {
-  const n = norm(item.name);
-  return s.items.filter((x) => x.id !== item.id && norm(x.name) === n && (!hasCoords(x) || !hasCoords(item) || distanceKm(x.location, item.location) < 2));
+  return similarItems(s, item).filter((m) => m.match === 'same').map((m) => m.item);
+}
+
+// One line for a possible duplicate, e.g. `"Musée du Louvre" in Paris, France (120 m away)`.
+export function describeMatch(m) {
+  const where = describePlace(m.item);
+  const dist = m.km == null ? '' : m.km < 1 ? `${Math.round(m.km * 1000)} m away` : `${m.km.toFixed(1)} km away`;
+  return `"${m.item.name}"${where ? ` in ${where}` : ''}${dist ? ` (${dist})` : ''}`;
 }
 
 // ---------- validation ----------
