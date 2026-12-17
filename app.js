@@ -134,10 +134,10 @@ const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const TYPE_LABEL = { scenic: 'Scenic', curiosity: 'Curiosity', active: 'Active', museum: 'Museum', experience: 'Experience', transport: 'Transport', hotel: 'Hotel', food: 'Food', town: 'Town' };
-const MODE_COLOR = { walk: '#666', bus: '#f2a600', tram: '#00a888', metro: '#0b5cad', train: '#6a4ce2', funicular: '#ee7fac', cable_car: '#f47230', ferry: '#257de0', car: '#555', plane: '#c8312f', '': '#555' };
+const MODE_COLOR = { walk: '#666', hike: '#2e7d32', bus: '#f2a600', tram: '#00a888', metro: '#0b5cad', train: '#6a4ce2', funicular: '#ee7fac', cable_car: '#f47230', ferry: '#257de0', car: '#555', plane: '#c8312f', '': '#555' };
 // Each mode has its own colour and line pattern; planes are also drawn as arcs.
-const MODE_DASH = { walk: '1 5', bus: '6 4', tram: null, metro: null, train: null, funicular: '2 4', cable_car: '1 6', ferry: '8 6', car: '4 4', plane: '10 8', '': null };
-const MODE_WEIGHT = { metro: 3, train: 3, ferry: 3 };
+const MODE_DASH = { walk: '1 5', hike: '6 3', bus: '6 4', tram: null, metro: null, train: null, funicular: '2 4', cable_car: '1 6', ferry: '8 6', car: '4 4', plane: '10 8', '': null };
+const MODE_WEIGHT = { metro: 3, train: 3, ferry: 3, hike: 3 };
 const LINE_OPACITY = 0.35; // transport lines stay in the background until a stop is clicked
 function lineStyle(mode, { strong = false } = {}) {
   const w = MODE_WEIGHT[mode] || 2;
@@ -461,7 +461,6 @@ function clearRouteHighlight() {
 }
 
 function routesHtml(it) {
-  if (it.type !== 'transport') return '';
   const routes = core.routesFor(state, it);
   if (!routes.length) return '';
   return `<div class="small" style="margin-top:6px">${routes.map((rt) => `<div><b style="display:inline">${esc(rt.route.name)}</b>${rt.mode ? ` (${esc(modeName(rt.mode))})` : ''}: ${esc(rt.stops.map((x) => x.name).join(' → ') || 'no stops yet')}${rt.roundTrip ? ' (round trip)' : ''}</div>`).join('')}</div>`;
@@ -493,12 +492,13 @@ function updateResults() {
   const { map, markers, lines, origin } = explore;
   markers.clearLayers(); lines.clearLayers(); origin.clearLayers();
   const pts = [];
+  const onRoute = new Set(state.items.flatMap((x) => (x.type === 'transport' && x.transport ? x.transport.connects : [])));
   for (const r of rows) {
     if (!core.hasCoords(r.item)) continue;
     const ll = [r.item.location.lat, r.item.location.lng];
     pts.push(ll);
     const mk = L.marker(ll, { icon: pinIcon(r.item.type), title: r.item.name }).bindPopup(popupHtml(r.item, r));
-    if (r.item.type === 'transport') mk.on('popupopen', () => highlightRoutes(r.item.id));
+    if (r.item.type === 'transport' || onRoute.has(r.item.id)) mk.on('popupopen', () => highlightRoutes(r.item.id));
     markers.addLayer(mk);
   }
   const shownModes = new Set();
@@ -610,7 +610,7 @@ function openItem(id) {
       ${navUrl(it) ? `<a class="btn primary" href="${esc(navUrl(it))}" target="_blank" rel="noopener noreferrer">Navigate in Google Maps</a>` : ''}
       <button${navUrl(it) ? '' : ' class="primary"'} data-action="addToTrip" data-id="${it.id}">Add to trip</button>
       ${ll ? `<button data-action="nearItem" data-id="${it.id}">What's near here</button>` : ''}
-      ${it.type === 'transport' && core.routesFor(state, it).some((rt) => rt.stops.some(core.hasCoords)) ? `<button data-action="showRoutes" data-id="${it.id}">Show routes on map</button>` : ''}
+      ${core.routesFor(state, it).some((rt) => rt.stops.some(core.hasCoords)) ? `<button data-action="showRoutes" data-id="${it.id}">Show routes on map</button>` : ''}
       <button data-action="editItem" data-id="${it.id}">Edit</button>
       <button class="danger" data-action="deleteItem" data-id="${it.id}">Delete</button>
       <button data-close>Close</button>
@@ -627,6 +627,7 @@ function itemForm(id = null, { prefill = null, proposal = null } = {}) {
   const it = id ? itemById(id) : null;
   const v = it || prefill || { name: '', type: filters.types.length === 1 ? filters.types[0] : 'scenic', description: '', note: '', link: '', image: '', tags: [], cost: null, hours: '', location: { country: filters.country || '', region: '', address: '', lat: null, lng: null }, transport: null };
   const transportItems = state.items.filter((x) => x.type === 'transport' && x.id !== id);
+  const otherStops = state.items.filter((x) => x.type !== 'transport' && x.id !== id).sort((a, b) => a.name.localeCompare(b.name));
   const conn = v.transport?.connects || [];
   const dlg = $('#dialog');
   dlg.className = 'wide';
@@ -656,8 +657,9 @@ function itemForm(id = null, { prefill = null, proposal = null } = {}) {
         <label>Duration, minutes<input name="duration_mins" type="number" min="0" step="1" value="${esc(v.transport?.duration_mins ?? '')}"></label></div>
       <label>Connects to (in order; Ctrl/long-press for several)<select name="connects" multiple>
         <option value="self" ${it && conn.includes(it.id) ? 'selected' : ''}>This item itself (round trip)</option>
-        ${transportItems.map((x) => `<option value="${x.id}" ${conn.includes(x.id) ? 'selected' : ''}>${esc(x.name)}${core.describePlace(x) ? ` (${esc(core.describePlace(x))})` : ''}</option>`).join('')}
-      </select><span class="hint">E.g. a "Glacier Express" train linking the Chur, St. Moritz and Zermatt stations. Links can only go to other transport items.</span></label>
+        <optgroup label="Stations and stops">${transportItems.map((x) => `<option value="${x.id}" ${conn.includes(x.id) ? 'selected' : ''}>${esc(x.name)}${core.describePlace(x) ? ` (${esc(core.describePlace(x))})` : ''}</option>`).join('')}</optgroup>
+        <optgroup label="Other places (e.g. huts on a hike)">${otherStops.map((x) => `<option value="${x.id}" ${conn.includes(x.id) ? 'selected' : ''}>${esc(x.name)}${core.describePlace(x) ? ` (${esc(core.describePlace(x))})` : ''}</option>`).join('')}</optgroup>
+      </select><span class="hint">E.g. a "Glacier Express" train linking the Chur, St. Moritz and Zermatt stations, or a multi-day hike linking its huts in order.</span></label>
     </fieldset>
     <div class="two"><label>Link<input name="link" type="url" value="${esc(v.link)}" placeholder="https://…"></label><label>Image URL<input name="image" type="url" value="${esc(v.image)}" placeholder="https://…"></label></div>
     <label>Tags<input name="tags" value="${esc((v.tags || []).join(', '))}" placeholder="rainy day, kids, sunset"></label>
