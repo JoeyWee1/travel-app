@@ -468,7 +468,21 @@ function routesHtml(it) {
 
 function popupHtml(it, r = {}) {
   const bits = [TYPE_LABEL[it.type], core.describePlace(it), r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} by ${modeName(r.mode)}` : '', core.describeCost(it)].filter(Boolean);
-  return `<b>${esc(it.name)}</b><div class="small muted">${esc(bits.join(' · '))}</div>${routesHtml(it)}${it.description ? `<div class="small" style="margin-top:4px">${esc(it.description.slice(0, 160))}${it.description.length > 160 ? '…' : ''}</div>` : ''}<button class="link" data-action="openItem" data-id="${it.id}">Details</button>`;
+  return `<b>${esc(it.name)}</b><div class="small muted">${esc(bits.join(' · '))}</div>${routesHtml(it)}${it.description ? `<div class="small" style="margin-top:4px">${esc(it.description.slice(0, 160))}${it.description.length > 160 ? '…' : ''}</div>` : ''}<div class="popup-actions"><button class="link" data-action="openItem" data-id="${it.id}">Details</button>${navLink(it)}</div>`;
+}
+
+// Google Maps directions from wherever you are now. On a phone this hands off to the Maps app,
+// ready to start navigation. Uses the pin if there is one, else the address text.
+function navUrl(it) {
+  const loc = it.location || {};
+  const dest = core.hasCoords(it) ? `${loc.lat},${loc.lng}` : [it.name, loc.address, loc.region, loc.country].filter(Boolean).join(', ');
+  if (!core.hasCoords(it) && !loc.address) return null;
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}`;
+}
+
+function navLink(it, cls = 'navlink') {
+  const url = navUrl(it);
+  return url ? `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Navigate ↗</a>` : '';
 }
 
 function updateResults() {
@@ -584,10 +598,10 @@ function openItem(id) {
       ${trips.length ? `<dt>In trips</dt><dd>${trips.map((t) => `<button class="link" data-action="openTrip" data-id="${t.id}">${esc(t.name)}</button>`).join(', ')}</dd>` : ''}
     </dl>
     <div class="row wrap">
-      <button class="primary" data-action="addToTrip" data-id="${it.id}">Add to trip</button>
+      ${navUrl(it) ? `<a class="btn primary" href="${esc(navUrl(it))}" target="_blank" rel="noopener noreferrer">Navigate in Google Maps</a>` : ''}
+      <button${navUrl(it) ? '' : ' class="primary"'} data-action="addToTrip" data-id="${it.id}">Add to trip</button>
       ${ll ? `<button data-action="nearItem" data-id="${it.id}">What's near here</button>` : ''}
       ${it.type === 'transport' && core.routesFor(state, it).some((rt) => rt.stops.some(core.hasCoords)) ? `<button data-action="showRoutes" data-id="${it.id}">Show routes on map</button>` : ''}
-      ${ll ? `<a class="btn" href="https://www.google.com/maps/dir/?api=1&destination=${ll}" target="_blank" rel="noopener noreferrer">Directions</a>` : ''}
       <button data-action="editItem" data-id="${it.id}">Edit</button>
       <button class="danger" data-action="deleteItem" data-id="${it.id}">Delete</button>
       <button data-close>Close</button>
