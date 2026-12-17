@@ -143,8 +143,16 @@ function lineStyle(mode, { strong = false } = {}) {
   const w = MODE_WEIGHT[mode] || 2;
   return { color: MODE_COLOR[mode] || '#555', weight: strong ? w + 3 : w, opacity: strong ? 1 : LINE_OPACITY, dashArray: MODE_DASH[mode] || null, lineCap: 'round' };
 }
+// Lines take the short way round: a leg crossing the date line (e.g. Honolulu to Guam) is drawn
+// westward past ±180, and a copy shifted by 360° is added so it shows on either side of the map.
 function linePoints(a, b, mode) {
-  const A = [a.lat, a.lng], B = [b.lat, b.lng];
+  let shift = 0;
+  if (b.lng - a.lng > 180) shift = -360;
+  else if (b.lng - a.lng < -180) shift = 360;
+  const pts = arcPoints([a.lat, a.lng], [b.lat, b.lng + shift], mode);
+  return shift ? [pts, pts.map(([la, ln]) => [la, ln - shift])] : pts;
+}
+function arcPoints(A, B, mode) {
   if (mode !== 'plane') return [A, B];
   const dx = B[1] - A[1], dy = B[0] - A[0];
   const len = Math.hypot(dx, dy);
