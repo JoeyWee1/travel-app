@@ -186,7 +186,8 @@ async function geocode(q) {
 
 function geoQueries(f) {
   const parts = (...xs) => xs.filter(Boolean).join(', ');
-  return [...new Set([f.address && parts(f.address, f.country), parts(f.name, f.region, f.country), parts(f.name, f.country), f.name].filter(Boolean))];
+  // A bare name is only tried when there's no region or country to keep the match in the right place.
+  return [...new Set([f.address && parts(f.address, f.country), parts(f.name, f.region, f.country), parts(f.name, f.country), !f.region && !f.country && f.name].filter(Boolean))];
 }
 
 async function lookupItemPlace(f) {
@@ -970,7 +971,7 @@ function renderImport(main) {
     if (m[0]?.match === 'same') dupNames.add(r.id); else if (m.length) similar.set(r.id, m[0]);
   }
   const fresh = items.filter((r) => !dupNames.has(r.id));
-  const noLL = fresh.filter((r) => !(r.lat != null && r.lat !== '')).length;
+  const noLL = fresh.filter((r) => !(r.lat != null && r.lat !== '') && !isRouteRow(r)).length;
   const unknownTypes = imp.map.type != null ? [...new Set(imp.body.map((r) => String(r[imp.map.type] ?? '').trim()).filter((x) => x && !core.guessType(x)))] : [];
   const fieldLabel = { name: 'Name *', type: 'Type', description: 'Description', note: 'Note', link: 'Link', image: 'Image URL', cost: 'Cost', currency: 'Currency', cost_note: 'Cost note', hours: 'Opening hours', country: 'Country', region: 'Region / city', address: 'Address', lat: 'Latitude', lng: 'Longitude', coords: 'Coordinates ("lat, lng")', tags: 'Tags', mode: 'Transport mode', connects: 'Connects to (names, ; separated)', duration_mins: 'Duration (min)' };
   main.innerHTML = `
@@ -1015,12 +1016,15 @@ function pickSheet(name) {
   Object.assign(imp, { sheet: name, headers, body, map: core.guessColumns(headers) });
 }
 
+const isRouteRow = (r) => r.type === 'transport' && r.connects && String(r.connects).trim() !== '';
+
 async function runImport() {
   const { items } = core.rowsToItems(imp.body, imp.map, { defaultType: imp.defaultType, defaultCurrency: imp.currency });
   const fresh = items.filter((r) => !core.duplicatesOf(state, core.cleanItem({ ...r, connects: undefined }, null, null)).length);
   const btn = document.querySelector('[data-action="runImport"]');
   btn.disabled = true;
-  const need = imp.geocode ? fresh.filter((r) => !(r.lat != null && r.lat !== '')) : [];
+  // Routes (rows that link stops) are placed by their stops, so they're never looked up.
+  const need = imp.geocode ? fresh.filter((r) => !(r.lat != null && r.lat !== '') && !isRouteRow(r)) : [];
   if (need.length) {
     const bar = $('#imp-progress'); const msg = $('#imp-msg');
     bar.hidden = false;
