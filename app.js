@@ -23,8 +23,9 @@ let pending = loadLS(LS.pending, []);
 let state = core.emptyState();
 let view = { tab: location.hash === '#proposals' ? 'proposals' : 'explore', trip: null };
 let sync = { busy: false, error: null, last: 0, timer: null };
-const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: true, inView: true };
-let filters = Object.assign({}, DEFAULT_FILTERS, loadLS(LS.filters, {}));
+const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: false, inView: true };
+// Transport lines start hidden on every load; the toggle only lasts for the session.
+let filters = Object.assign({}, DEFAULT_FILTERS, loadLS(LS.filters, {}), { lines: false });
 let liveFx = loadLS(LS.fx, null);
 
 const configured = () => settings.owner && settings.repo && settings.token;
