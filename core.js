@@ -22,13 +22,14 @@
 //   candidates: [{label, country, region, address, lat, lng, osm}] }
 
 export const TYPES = ['scenic', 'curiosity', 'active', 'museum', 'experience', 'transport', 'hotel', 'food', 'town'];
-export const MODES = ['walk', 'bus', 'tram', 'metro', 'train', 'funicular', 'cable_car', 'ferry', 'car', 'plane'];
-export const MODE_LABEL = { walk: 'Walk', bus: 'Bus', tram: 'Tram', metro: 'Metro', train: 'Train', funicular: 'Funicular', cable_car: 'Cable car', ferry: 'Ferry', car: 'Car', plane: 'Plane' };
+export const MODES = ['walk', 'hike', 'bus', 'tram', 'metro', 'train', 'funicular', 'cable_car', 'ferry', 'car', 'plane'];
+export const MODE_LABEL = { walk: 'Walk', hike: 'Multi-day hike', bus: 'Bus', tram: 'Tram', metro: 'Metro', train: 'Train', funicular: 'Funicular', cable_car: 'Cable car', ferry: 'Ferry', car: 'Car', plane: 'Plane' };
 
 // Rough door-to-door speeds used for travel time estimates.
 //   speed km/h, detour = road/track distance per straight-line km, wait = fixed minutes added
 export const MODE_SPEED = {
   walk: { speed: 4.5, detour: 1.25, wait: 0 },
+  hike: { speed: 3, detour: 1.4, wait: 0 },
   bus: { speed: 35, detour: 1.35, wait: 10 },
   tram: { speed: 18, detour: 1.3, wait: 5 },
   metro: { speed: 32, detour: 1.25, wait: 5 },
@@ -63,6 +64,7 @@ const MODE_WORDS = {
   funicular: ['funicular', 'cliff railway', 'standseilbahn', 'funiculaire', 'incline'],
   metro: ['metro', 'subway', 'underground', 'u-bahn', 'u bahn', 'tube'],
   tram: ['tram', 'tramway', 'streetcar', 'light rail', 'trolley'],
+  hike: ['hike', 'hiking', 'trek', 'tramp', 'tramping', 'hut to hut', 'multi-day', 'great walk'],
   walk: ['walk', 'foot', 'walking'], bus: ['bus', 'coach', 'shuttle'], train: ['train', 'rail', 'railway'],
   ferry: ['ferry', 'boat', 'cruise', 'ship'], car: ['car', 'drive', 'driving', 'taxi'], plane: ['plane', 'flight', 'fly', 'air', 'airport'],
 };
@@ -364,7 +366,6 @@ export function cleanItem(f, base = null, s = null) {
         if (r === 'self' || r === it.id || (typeof r === 'string' && norm(r) === norm(it.name) && !(s && s.items.some((x) => x.id !== it.id && norm(x.name) === norm(r))))) { t.connects.push(it.id); continue; }
         if (!s) fail('cannot resolve transport links without data');
         const target = findItem(s, r);
-        if (target.type !== 'transport') fail(`"${target.name}" is a ${target.type}, but transport can only link to transport items`);
         t.connects.push(target.id);
       }
     }
