@@ -32,8 +32,11 @@ const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-
 const FOOD = ['restaurant', 'cafe', 'bar', 'pub', 'fast_food', 'food_court', 'ice_cream', 'biergarten', 'bakery', 'confectionery', 'deli', 'chocolate', 'coffee', 'tea', 'pastry', 'wine', 'brewery', 'winery', 'distillery', 'cheese'];
 const HOTEL = ['hotel', 'hostel', 'guest_house', 'motel', 'apartment', 'chalet', 'alpine_hut', 'camp_site', 'caravan_site', 'wilderness_hut'];
 
+const TOWN = ['city', 'town', 'village', 'hamlet', 'suburb', 'quarter', 'neighbourhood', 'municipality'];
+
 export function typeFromOsm(cat, type, extratags = {}) {
   const t = type || '';
+  if (cat === 'place' && TOWN.includes(t)) return { type: 'town' };
   if (FOOD.includes(t) && ['amenity', 'shop', 'craft', 'industrial'].includes(cat)) return { type: 'food' };
   if (cat === 'tourism') {
     if (t === 'museum' || t === 'gallery') return { type: 'museum' };
@@ -76,6 +79,7 @@ const WORDS = [
   ['active', /\b(trail|hike|hiking|ski|climb)\b/], ['scenic', /\b(lake|mountain|waterfall|fjord|park|garden|beach|island|valley|glacier|viewpoint|canyon|river|bay|volcano)\b/],
   ['experience', /\b(market|festival|theatre|theater|zoo|aquarium|theme park|onsen|spa)\b/],
   ['curiosity', /\b(temple|shrine|church|cathedral|castle|palace|monument|tower|bridge|building|mosque|fort|ruins?|statue|square)\b/],
+  ['town', /\b(city|town|village|hamlet|municipality|commune|borough|suburb|neighbou?rhood)\b/],
 ];
 export function typeFromWords(s) {
   const t = String(s || '').toLowerCase();
