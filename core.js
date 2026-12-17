@@ -21,7 +21,7 @@
 // Proposal: { id, created, query, source: {url, title, context}, item: {loose item fields},
 //   candidates: [{label, country, region, address, lat, lng, osm}] }
 
-export const TYPES = ['scenic', 'curiosity', 'active', 'museum', 'experience', 'transport', 'hotel', 'food'];
+export const TYPES = ['scenic', 'curiosity', 'active', 'museum', 'experience', 'transport', 'hotel', 'food', 'town'];
 export const MODES = ['walk', 'bus', 'tram', 'metro', 'train', 'funicular', 'cable_car', 'ferry', 'car', 'plane'];
 export const MODE_LABEL = { walk: 'Walk', bus: 'Bus', tram: 'Tram', metro: 'Metro', train: 'Train', funicular: 'Funicular', cable_car: 'Cable car', ferry: 'Ferry', car: 'Car', plane: 'Plane' };
 
@@ -55,6 +55,7 @@ const TYPE_WORDS = {
   transport: ['transport', 'train', 'rail', 'railway', 'station', 'bus', 'tram', 'metro', 'subway', 'ferry', 'boat', 'flight', 'plane', 'airport', 'port', 'cable car', 'gondola', 'funicular', 'ropeway'],
   hotel: ['hotel', 'hostel', 'accommodation', 'stay', 'lodging', 'airbnb', 'cabin', 'camp', 'campsite', 'b&b', 'inn', 'guesthouse'],
   food: ['food', 'restaurant', 'cafe', 'café', 'bar', 'pub', 'bakery', 'eat', 'eating', 'drink', 'dining', 'street food', 'brewery', 'coffee'],
+  town: ['town', 'city', 'village', 'hamlet', 'township', 'municipality', 'settlement', 'old town', 'town centre', 'city centre', 'downtown'],
 };
 // Checked in this order, so "aerial tramway" is a cable car before it can look like a tram.
 const MODE_WORDS = {

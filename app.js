@@ -132,7 +132,7 @@ window.addEventListener('beforeunload', (e) => { if (pending.length) { doSync();
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-const TYPE_LABEL = { scenic: 'Scenic', curiosity: 'Curiosity', active: 'Active', museum: 'Museum', experience: 'Experience', transport: 'Transport', hotel: 'Hotel', food: 'Food' };
+const TYPE_LABEL = { scenic: 'Scenic', curiosity: 'Curiosity', active: 'Active', museum: 'Museum', experience: 'Experience', transport: 'Transport', hotel: 'Hotel', food: 'Food', town: 'Town' };
 const MODE_COLOR = { walk: '#666', bus: '#f2a600', tram: '#00a888', metro: '#0b5cad', train: '#6a4ce2', funicular: '#ee7fac', cable_car: '#f47230', ferry: '#257de0', car: '#555', plane: '#c8312f', '': '#555' };
 // Each mode has its own colour and line pattern; planes are also drawn as arcs.
 const MODE_DASH = { walk: '1 5', bus: '6 4', tram: null, metro: null, train: null, funicular: '2 4', cable_car: '1 6', ferry: '8 6', car: '4 4', plane: '10 8', '': null };
