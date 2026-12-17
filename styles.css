@@ -202,3 +202,6 @@ nav .count[hidden] { display: none; }
 .proposal .pick { display: block; margin: 6px 0; }
 .proposal .pick select { width: 100%; font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; margin-top: 3px; }
 @media (max-width: 520px) { .proposal { grid-template-columns: 1fr; } .proposal .thumb { width: 100%; height: 140px; } }
+a.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.popup-actions { display: flex; gap: 14px; align-items: center; margin-top: 4px; }
+.popup-actions .navlink { font-weight: 600; color: var(--accent); padding: 4px 0; }
