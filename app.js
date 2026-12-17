@@ -532,17 +532,24 @@ function updateResults() {
   renderList();
 }
 
+// A route row (e.g. "Train from A to B") has no pin of its own: it is placed by its stops.
+function routeStops(it) {
+  if (!it || it.type !== 'transport' || !it.transport || core.hasCoords(it)) return [];
+  return core.routesFor(state, it).filter((rt) => rt.route.id === it.id).flatMap((rt) => rt.stops).filter(core.hasCoords);
+}
+const onMap = (it) => core.hasCoords(it) || routeStops(it).length > 0;
+
 // The list follows the map: only places inside the current view are listed (unless switched off).
 function renderList() {
   if (!explore || !explore.rows || !document.getElementById('results')) return;
   const all = explore.rows;
-  const noCoords = all.filter((r) => !core.hasCoords(r.item)).length;
+  const noCoords = all.filter((r) => !onMap(r.item)).length;
   let rows = all;
   let inView = false;
   if (filters.inView && explore.map._loaded) {
     const b = explore.map.getBounds();
     const inB = (it) => [0, 360, -360].some((d) => b.contains([it.location.lat, it.location.lng + d]));
-    rows = all.filter((r) => core.hasCoords(r.item) && inB(r.item));
+    rows = all.filter((r) => (core.hasCoords(r.item) ? inB(r.item) : routeStops(r.item).some(inB)));
     inView = rows.length < all.length - noCoords;
   }
   const shown = rows.slice(0, 300);
@@ -561,7 +568,8 @@ function renderList() {
 function resultRow(r) {
   const it = r.item;
   const meta = [core.describePlace(it), core.describeCost(it)].filter(Boolean).join(' · ');
-  const side = r.fix ? ['<span class="neg">No map pin</span>'] : [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
+  const stops = r.fix ? [] : routeStops(it);
+  const side = r.fix ? ['<span class="neg">No map pin</span>'] : stops.length ? [`Route · ${stops.length} stops`] : [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
   return `<button class="result t-${it.type}" data-action="openItem" data-id="${it.id}">
     ${it.image ? `<img class="thumb" src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${esc(it.name.charAt(0).toUpperCase())}</span>`}
     <span><span class="title">${esc(it.name)}</span><br><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${modeName(it.transport.mode)}` : ''}</span>${meta ? `<span class="meta"> · ${esc(meta)}</span>` : ''}
@@ -914,7 +922,7 @@ function proposalCard(p, i) {
 let imp = null; // { file, book, sheet, headers, body, map, defaultType, currency, geocode }
 
 function missingCoordsHtml() {
-  const miss = state.items.filter((it) => !core.hasCoords(it)).sort((a, b) => a.name.localeCompare(b.name));
+  const miss = state.items.filter((it) => !onMap(it)).sort((a, b) => a.name.localeCompare(b.name));
   return `<h2 style="margin-top:22px">Places missing coordinates (${miss.length})</h2>
     <section class="card results">
       ${miss.length ? `<p class="muted small">These aren't on the map yet. Click one to see its details, then Edit (use “Find on map” or type the latitude and longitude) or Delete it.</p>${miss.map((it) => resultRow({ item: it, fix: true })).join('')}` : '<p class="muted">Every place has a map pin.</p>'}
