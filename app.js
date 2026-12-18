@@ -466,6 +466,33 @@ function highlightRoutes(itemId, { fit = false } = {}) {
   return routes;
 }
 
+// "Find on map": scroll the map into view, zoom in on the place and open its pin.
+// A route with no pin of its own shows its stops instead.
+function findOnMap(id) {
+  const it = itemById(id);
+  if (!it) return;
+  if (view.tab !== 'explore' || !explore) { view = { tab: 'explore', trip: null }; render(); }
+  if (!explore) return;
+  const { map, markers, highlight } = explore;
+  const el = document.getElementById('map');
+  if (el) {
+    const r = el.getBoundingClientRect();
+    if (r.top < 60 || r.bottom > window.innerHeight) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  map.closePopup();
+  if (!core.hasCoords(it)) { highlightRoutes(id, { fit: true }); return; }
+  const ll = [it.location.lat, it.location.lng];
+  const mk = explore.markerById && explore.markerById.get(id);
+  map.once('moveend', () => {
+    if (mk && markers.hasLayer(mk)) { markers.zoomToShowLayer(mk, () => mk.openPopup()); return; }
+    // Hidden by the current filters: ring the spot so it can still be found.
+    clearRouteHighlight();
+    L.circleMarker(ll, { radius: 14, color: '#111', weight: 3, fill: false, interactive: false }).addTo(highlight);
+    L.tooltip({ permanent: true, direction: 'right', offset: [12, 0], className: 'stop-label' }).setLatLng(ll).setContent(esc(it.name)).addTo(highlight);
+  });
+  map.flyTo(ll, Math.max(map.getZoom(), 16), { duration: 0.8 });
+}
+
 function clearRouteHighlight() {
   if (!explore || !explore.highlight) return;
   explore.highlight.clearLayers();
@@ -513,6 +540,7 @@ function updateResults() {
   try { rows = core.search(state, currentSearch()); } catch (e) { toast(e.message, true); rows = []; }
   const { map, markers, lines, origin } = explore;
   markers.clearLayers(); lines.clearLayers(); origin.clearLayers();
+  explore.markerById = new Map();
   const pts = [];
   const onRoute = new Set(state.items.flatMap((x) => (x.type === 'transport' && x.transport ? x.transport.connects : [])));
   for (const r of rows) {
@@ -522,6 +550,7 @@ function updateResults() {
     const mk = L.marker(ll, { icon: pinIcon(r.item.type, '', r.item.status), title: r.item.name }).bindPopup(popupHtml(r.item, r));
     if (r.item.type === 'transport' || onRoute.has(r.item.id)) mk.on('popupopen', () => highlightRoutes(r.item.id));
     markers.addLayer(mk);
+    explore.markerById.set(r.item.id, mk);
   }
   const shownModes = new Set();
   if (filters.lines) {
@@ -592,12 +621,13 @@ function resultRow(r) {
   const meta = [core.describePlace(it), core.describeCost(it)].filter(Boolean).join(' · ');
   const stops = r.fix ? [] : routeStops(it);
   const side = r.fix ? ['<span class="neg">No map pin</span>'] : stops.length ? [`Route · ${stops.length} stops`] : [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
-  return `<button class="result t-${it.type}${it.status ? ` st-${it.status}` : ''}" data-action="openItem" data-id="${it.id}">
+  const find = !r.fix && onMap(it) ? `<button class="findmap" data-action="findOnMap" data-id="${it.id}" title="Zoom the map to ${esc(it.name)}"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a5 5 0 0 0-5 5c0 3.6 5 9 5 9s5-5.4 5-9a5 5 0 0 0-5-5z" fill="currentColor"/><circle cx="8" cy="6" r="1.8" fill="#fff"/></svg><span>Find on map</span></button>` : '';
+  return `<div class="result t-${it.type}${it.status ? ` st-${it.status}` : ''}" role="button" tabindex="0" data-action="openItem" data-id="${it.id}">
     ${it.image ? `<img class="thumb" src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${esc(it.name.charAt(0).toUpperCase())}</span>`}
     <span><span class="title">${esc(it.name)}</span><br><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${modeName(it.transport.mode)}` : ''}</span>${statusBadge(it)}${meta ? `<span class="meta"> · ${esc(meta)}</span>` : ''}
       ${it.description ? `<br><span class="meta">${esc(it.description.slice(0, 140))}${it.description.length > 140 ? '…' : ''}</span>` : ''}</span>
-    <span class="side">${side.map((x) => (x.startsWith('<') ? x : esc(x))).join('<br>')}</span>
-  </button>`;
+    <span class="side">${side.length ? `<span>${side.map((x) => (x.startsWith('<') ? x : esc(x))).join('<br>')}</span>` : ''}${find}</span>
+  </div>`;
 }
 
 // ---------- item detail ----------
@@ -633,6 +663,7 @@ function openItem(id) {
       ${navUrl(it) ? `<a class="btn primary" href="${esc(navUrl(it))}" target="_blank" rel="noopener noreferrer">Navigate in Google Maps</a>` : ''}
       <button${navUrl(it) ? '' : ' class="primary"'} data-action="addToTrip" data-id="${it.id}">Add to trip</button>
       ${statusButtons(it)}
+      ${onMap(it) ? `<button data-action="findOnMap" data-id="${it.id}">Show on map</button>` : ''}
       ${ll ? `<button data-action="nearItem" data-id="${it.id}">What's near here</button>` : ''}
       ${core.routesFor(state, it).some((rt) => rt.stops.some(core.hasCoords)) ? `<button data-action="showRoutes" data-id="${it.id}">Show routes on map</button>` : ''}
       <button data-action="editItem" data-id="${it.id}">Edit</button>
@@ -1154,6 +1185,10 @@ function setNear(place) {
   render();
 }
 
+document.addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.result[role="button"]')) { e.preventDefault(); e.target.click(); }
+});
+
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-action],[data-tab]');
   if (!b || b.disabled) return;
@@ -1203,6 +1238,11 @@ document.addEventListener('click', (e) => {
         $('#dialog').close();
         if (view.tab !== 'explore') { view = { tab: 'explore', trip: null }; render(); }
         highlightRoutes(id, { fit: true });
+        break;
+      }
+      case 'findOnMap': {
+        if ($('#dialog').open) $('#dialog').close();
+        findOnMap(id);
         break;
       }
       case 'nearItem': {
