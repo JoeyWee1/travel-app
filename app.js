@@ -23,7 +23,7 @@ let pending = loadLS(LS.pending, []);
 let state = core.emptyState();
 let view = { tab: location.hash === '#proposals' ? 'proposals' : 'explore', trip: null };
 let sync = { busy: false, error: null, last: 0, timer: null };
-const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: false, inView: true };
+const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, status: '', maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: false, inView: true };
 // Transport lines start hidden on every load; the toggle only lasts for the session.
 let filters = Object.assign({}, DEFAULT_FILTERS, loadLS(LS.filters, {}), { lines: false });
 let liveFx = loadLS(LS.fx, null);
@@ -299,6 +299,8 @@ function renderExplore(main) {
         <div class="inline"><input id="f-maxcost" type="number" min="0" step="any" inputmode="decimal" placeholder="Max cost" value="${esc(filters.maxCost)}">
           <select id="f-ccy" class="shrink" style="width:90px">${currenciesUsed().map((c) => `<option ${c === filters.costCcy ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
         <label class="check"><input id="f-free" type="checkbox" ${filters.free ? 'checked' : ''}> Free only</label>
+        <h3>Seen / to do</h3>
+        <select id="f-status"><option value="">All places</option>${Object.entries(core.STATUS_FILTERS).map(([k, l]) => `<option value="${k}" ${filters.status === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
         <h3>Opening hours</h3>
         <select id="f-open"><option value="any">Any time</option><option value="now" ${filters.open === 'now' ? 'selected' : ''}>Open now</option><option value="at" ${filters.open === 'at' ? 'selected' : ''}>Open at…</option></select>
         <input id="f-openat" type="datetime-local" value="${esc(filters.openAt)}" ${filters.open === 'at' ? '' : 'hidden'} style="margin-top:6px">
@@ -318,7 +320,7 @@ function renderExplore(main) {
       <section>
         <div class="mobile-bar"><button data-action="openFilters" id="filters-btn">Filters</button><input id="m-q" type="search" placeholder="Search places…" value="${esc(filters.q)}" autocomplete="off"></div>
         <div id="map" class="map"></div>
-        <div class="legend">${core.TYPES.map((t) => `<span class="typebadge t-${t}">${TYPE_LABEL[t]}</span>`).join('')}</div>
+        <div class="legend">${core.TYPES.map((t) => `<span class="typebadge t-${t}">${TYPE_LABEL[t]}</span>`).join('')}<span class="typebadge legend-st"><span class="pin-mini st-done"></span>Seen</span><span class="typebadge legend-st"><span class="pin-mini st-return"></span>Need to return</span></div>
         <div class="legend lines-legend" id="lines-legend" hidden></div>
         <div class="card results" id="results"></div>
       </section>
@@ -380,6 +382,7 @@ function renderExplore(main) {
   onInput('f-maxcost', 'maxCost');
   onInput('f-ccy', 'costCcy');
   onInput('f-free', 'free', (el) => el.checked);
+  onInput('f-status', 'status');
   onInput('f-km', 'withinKm');
   onInput('f-mins', 'withinMins');
   onInput('f-sort', 'sort');
@@ -397,7 +400,7 @@ function renderExplore(main) {
 
 let typingTimer = null;
 function activeFilterCount() {
-  return [filters.q, filters.types.length, filters.country, filters.free, filters.maxCost !== '', filters.open !== 'any', filters.near].filter(Boolean).length;
+  return [filters.q, filters.types.length, filters.country, filters.free, filters.status, filters.maxCost !== '', filters.open !== 'any', filters.near].filter(Boolean).length;
 }
 
 function filtersChanged() {
@@ -409,7 +412,7 @@ function filtersChanged() {
 
 function currentSearch() {
   const f = {
-    q: filters.q, types: filters.types, country: filters.country, free: filters.free,
+    q: filters.q, types: filters.types, country: filters.country, free: filters.free, status: filters.status || undefined,
     maxCost: filters.maxCost === '' ? null : filters.maxCost, costCurrency: filters.costCcy, fx: fx(),
     sort: filters.sort || undefined,
   };
@@ -425,8 +428,8 @@ function currentSearch() {
   return f;
 }
 
-function pinIcon(type, label = '') {
-  return L.divIcon({ className: '', html: `<div class="pin t-${type}${label ? ' num' : ''}">${label}</div>`, iconSize: [22, 22], iconAnchor: label ? [11, 11] : [2, 22], popupAnchor: [8, -20] });
+function pinIcon(type, label = '', status = '') {
+  return L.divIcon({ className: '', html: `<div class="pin t-${type}${label ? ' num' : ''}${status ? ` st-${status}` : ''}">${label}</div>`, iconSize: [22, 22], iconAnchor: label ? [11, 11] : [2, 22], popupAnchor: [8, -20] });
 }
 
 // Clicking a station or route highlights every route connected to it (whatever the filters),
@@ -477,7 +480,17 @@ function routesHtml(it) {
 
 function popupHtml(it, r = {}) {
   const bits = [TYPE_LABEL[it.type], core.describePlace(it), r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} by ${modeName(r.mode)}` : '', core.describeCost(it)].filter(Boolean);
-  return `<b>${esc(it.name)}</b><div class="small muted">${esc(bits.join(' · '))}</div>${routesHtml(it)}${it.description ? `<div class="small" style="margin-top:4px">${esc(it.description.slice(0, 160))}${it.description.length > 160 ? '…' : ''}</div>` : ''}<div class="popup-actions"><button class="link" data-action="openItem" data-id="${it.id}">Details</button>${navLink(it)}</div>`;
+  return `<b>${esc(it.name)}</b><div class="small muted">${esc(bits.join(' · '))}</div>${routesHtml(it)}${it.description ? `<div class="small" style="margin-top:4px">${esc(it.description.slice(0, 160))}${it.description.length > 160 ? '…' : ''}</div>` : ''}${statusBadge(it)}<div class="popup-actions"><button class="link" data-action="openItem" data-id="${it.id}">Details</button>${statusButtons(it, 'link')}${navLink(it)}</div>`;
+}
+
+function statusBadge(it) {
+  return it.status ? `<span class="stbadge st-${it.status}">${esc(core.STATUS_LABEL[it.status])}</span>` : '';
+}
+
+// Quick buttons to mark a place. Pressing the current mark again clears it.
+function statusButtons(it, cls = '') {
+  const b = (st, label) => `<button class="${cls} stbtn ${it.status === st ? 'on' : ''}" data-action="setStatus" data-id="${it.id}" data-status="${it.status === st ? '' : st}" title="${it.status === st ? 'Clear mark' : esc(core.STATUS_LABEL[st])}">${label}</button>`;
+  return b('done', it.status === 'done' ? '✓ Seen' : 'Mark seen') + b('return', it.status === 'return' ? '↻ Return' : 'Need to return');
 }
 
 // Google Maps directions from wherever you are now. On a phone this hands off to the Maps app,
@@ -506,7 +519,7 @@ function updateResults() {
     if (!core.hasCoords(r.item)) continue;
     const ll = [r.item.location.lat, r.item.location.lng];
     pts.push(ll);
-    const mk = L.marker(ll, { icon: pinIcon(r.item.type), title: r.item.name }).bindPopup(popupHtml(r.item, r));
+    const mk = L.marker(ll, { icon: pinIcon(r.item.type, '', r.item.status), title: r.item.name }).bindPopup(popupHtml(r.item, r));
     if (r.item.type === 'transport' || onRoute.has(r.item.id)) mk.on('popupopen', () => highlightRoutes(r.item.id));
     markers.addLayer(mk);
   }
@@ -579,9 +592,9 @@ function resultRow(r) {
   const meta = [core.describePlace(it), core.describeCost(it)].filter(Boolean).join(' · ');
   const stops = r.fix ? [] : routeStops(it);
   const side = r.fix ? ['<span class="neg">No map pin</span>'] : stops.length ? [`Route · ${stops.length} stops`] : [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
-  return `<button class="result t-${it.type}" data-action="openItem" data-id="${it.id}">
+  return `<button class="result t-${it.type}${it.status ? ` st-${it.status}` : ''}" data-action="openItem" data-id="${it.id}">
     ${it.image ? `<img class="thumb" src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${esc(it.name.charAt(0).toUpperCase())}</span>`}
-    <span><span class="title">${esc(it.name)}</span><br><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${modeName(it.transport.mode)}` : ''}</span>${meta ? `<span class="meta"> · ${esc(meta)}</span>` : ''}
+    <span><span class="title">${esc(it.name)}</span><br><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${modeName(it.transport.mode)}` : ''}</span>${statusBadge(it)}${meta ? `<span class="meta"> · ${esc(meta)}</span>` : ''}
       ${it.description ? `<br><span class="meta">${esc(it.description.slice(0, 140))}${it.description.length > 140 ? '…' : ''}</span>` : ''}</span>
     <span class="side">${side.map((x) => (x.startsWith('<') ? x : esc(x))).join('<br>')}</span>
   </button>`;
@@ -608,6 +621,7 @@ function openItem(id) {
       ${ll ? `<dt>Coordinates</dt><dd>${esc(ll.replace(',', ', '))}</dd>` : '<dt>Map</dt><dd class="neg">No coordinates yet. Edit it and use “Find on map”.</dd>'}
       ${it.cost ? `<dt>Cost</dt><dd>${esc(core.describeCost(it))}</dd>` : ''}
       ${it.hours ? `<dt>Hours</dt><dd>${esc(it.hours)}${open === true ? ' · <span class="pos">open now</span>' : open === false ? ' · <span class="neg">closed now</span>' : ''}</dd>` : ''}
+      <dt>Seen?</dt><dd>${esc(core.STATUS_LABEL[it.status || ''])}${it.statusAt ? ` <span class="muted small">(marked ${esc(it.statusAt.slice(0, 10))})</span>` : ''}</dd>
       ${it.note ? `<dt>My note</dt><dd>${esc(it.note)}</dd>` : ''}
       ${it.link ? `<dt>Link</dt><dd><a href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">${esc(it.link)}</a></dd>` : ''}
       ${it.tags?.length ? `<dt>Tags</dt><dd>${esc(it.tags.join(', '))}</dd>` : ''}
@@ -618,6 +632,7 @@ function openItem(id) {
     <div class="row wrap">
       ${navUrl(it) ? `<a class="btn primary" href="${esc(navUrl(it))}" target="_blank" rel="noopener noreferrer">Navigate in Google Maps</a>` : ''}
       <button${navUrl(it) ? '' : ' class="primary"'} data-action="addToTrip" data-id="${it.id}">Add to trip</button>
+      ${statusButtons(it)}
       ${ll ? `<button data-action="nearItem" data-id="${it.id}">What's near here</button>` : ''}
       ${core.routesFor(state, it).some((rt) => rt.stops.some(core.hasCoords)) ? `<button data-action="showRoutes" data-id="${it.id}">Show routes on map</button>` : ''}
       <button data-action="editItem" data-id="${it.id}">Edit</button>
@@ -973,7 +988,7 @@ function renderImport(main) {
   const fresh = items.filter((r) => !dupNames.has(r.id));
   const noLL = fresh.filter((r) => !(r.lat != null && r.lat !== '') && !isRouteRow(r)).length;
   const unknownTypes = imp.map.type != null ? [...new Set(imp.body.map((r) => String(r[imp.map.type] ?? '').trim()).filter((x) => x && !core.guessType(x)))] : [];
-  const fieldLabel = { name: 'Name *', type: 'Type', description: 'Description', note: 'Note', link: 'Link', image: 'Image URL', cost: 'Cost', currency: 'Currency', cost_note: 'Cost note', hours: 'Opening hours', country: 'Country', region: 'Region / city', address: 'Address', lat: 'Latitude', lng: 'Longitude', coords: 'Coordinates ("lat, lng")', tags: 'Tags', mode: 'Transport mode', connects: 'Connects to (names, ; separated)', duration_mins: 'Duration (min)' };
+  const fieldLabel = { name: 'Name *', type: 'Type', description: 'Description', note: 'Note', link: 'Link', image: 'Image URL', cost: 'Cost', currency: 'Currency', cost_note: 'Cost note', hours: 'Opening hours', country: 'Country', region: 'Region / city', address: 'Address', lat: 'Latitude', lng: 'Longitude', coords: 'Coordinates ("lat, lng")', status: 'Seen / return', tags: 'Tags', mode: 'Transport mode', connects: 'Connects to (names, ; separated)', duration_mins: 'Duration (min)' };
   main.innerHTML = `
     <div class="row between"><h2>Import ${esc(imp.file)}</h2><button data-action="cancelImport">Start over</button></div>
     <section class="card">
@@ -1174,6 +1189,13 @@ document.addEventListener('click', (e) => {
       case 'deleteItem': {
         const it = itemById(id);
         if (confirm(`Delete "${it.name}"? It is also removed from trips and transport links.`)) { act(core.makeOp('deleteItem', { ref: id, name: it.name })); $('#dialog').close(); }
+        break;
+      }
+      case 'setStatus': {
+        const it = itemById(id);
+        act(core.makeOp('setStatus', { ref: id, status: b.dataset.status || '' }));
+        toast(b.dataset.status ? `${it.name}: ${core.STATUS_LABEL[b.dataset.status].toLowerCase()}` : `${it.name}: mark cleared`);
+        if ($('#dialog').open) openItem(id);
         break;
       }
       case 'addToTrip': tripPicker(id); break;

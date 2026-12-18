@@ -15,6 +15,7 @@
 //   hours: "Mo-Fr 09:00-17:00; Sa 10:00-16:00",   simple opening hours ("24/7", "off" allowed)
 //   location: {country, region, address, lat, lng},
 //   transport: {mode, connects: [itemId], duration_mins} | null   (only for type "transport")
+//   status: '' (not seen yet) | 'done' (seen / done) | 'return' (seen, want to go back),  statusAt: ISO date of the mark
 //   created, updated, source
 // }
 // Trip: { id, name, note, start, end, items: [itemId], created, updated }
@@ -23,6 +24,35 @@
 
 export const TYPES = ['scenic', 'curiosity', 'active', 'museum', 'experience', 'transport', 'hotel', 'food', 'town'];
 export const MODES = ['walk', 'hike', 'bus', 'tram', 'metro', 'train', 'funicular', 'cable_car', 'ferry', 'car', 'plane'];
+// Seen / done marks. '' = not seen yet. "To do" means not seen yet OR marked to go back.
+export const STATUSES = ['', 'done', 'return'];
+export const STATUS_LABEL = { '': 'Not seen yet', done: 'Seen / done', return: 'Need to return' };
+export const STATUS_FILTERS = { todo: 'To do (incl. return)', unseen: 'Not seen yet', seen: 'Seen (done or return)', done: 'Done', return: 'Need to return' };
+const STATUS_WORDS = {
+  return: ['return', 'need to return', 'go back', 'revisit', 'redo', 're do', 'again', 'come back', 'back'],
+  done: ['done', 'seen', 'visited', 'been', 'been there', 'yes', 'y', 'x', 'true', '1', 'complete', 'completed', 'tick', 'ticked', 'did it'],
+  '': ['', 'no', 'n', 'false', '0', 'todo', 'to do', 'not seen', 'not yet', 'unseen', 'want to go', 'none', 'clear'],
+};
+// Free text ("seen", "revisit", "✓") to a status; undefined if it can't be read.
+export function guessStatus(v) {
+  if (v === true) return 'done';
+  if (v === false || v == null) return '';
+  const raw = String(v).trim();
+  if (/^[✓✔☑]/.test(raw)) return 'done';
+  const n = norm(raw);
+  for (const k of ['return', 'done', '']) if (STATUS_WORDS[k].includes(n)) return k;
+  return undefined;
+}
+// Does an item pass a status filter ('todo' | 'unseen' | 'seen' | 'done' | 'return')?
+export function statusMatches(it, f) {
+  const st = it.status || '';
+  if (!f) return true;
+  if (f === 'todo') return st !== 'done';
+  if (f === 'unseen') return st === '';
+  if (f === 'seen') return st !== '';
+  return st === f;
+}
+
 export const MODE_LABEL = { walk: 'Walk', hike: 'Multi-day hike', bus: 'Bus', tram: 'Tram', metro: 'Metro', train: 'Train', funicular: 'Funicular', cable_car: 'Cable car', ferry: 'Ferry', car: 'Car', plane: 'Plane' };
 
 // Rough door-to-door speeds used for travel time estimates.
@@ -298,6 +328,13 @@ export function cleanItem(f, base = null, s = null) {
     if (!t) fail(`type must be one of ${TYPES.join(', ')}, got "${f.type}"`);
     it.type = t;
   }
+  if (has('status')) {
+    const st = guessStatus(f.status);
+    if (st === undefined) fail(`status must be done, return or empty (not seen yet), got "${f.status}"`);
+    if (st !== (it.status || '')) it.statusAt = st ? nowIso() : '';
+    it.status = st;
+  }
+  if (!it.status) { delete it.status; delete it.statusAt; }
   if (has('description')) it.description = longText(f.description);
   if (has('note')) it.note = longText(f.note);
   if (has('link')) it.link = checkUrl(f.link, 'link');
@@ -403,6 +440,16 @@ export function applyOp(s, o) {
       s.items[s.items.indexOf(base)] = it;
       return it;
     }
+    case 'setStatus': {
+      // Mark seen / done / need to return. Idempotent: setting the same status again is a no-op.
+      const it = findItem(s, o.ref);
+      const st = guessStatus(o.status);
+      if (st === undefined) fail(`status must be done, return or empty, got "${o.status}"`);
+      if ((it.status || '') === st) return it;
+      if (st) { it.status = st; it.statusAt = now; } else { delete it.status; delete it.statusAt; }
+      it.updated = now;
+      return it;
+    }
     case 'deleteItem': {
       const it = s.items.find((x) => x.id === o.ref) || (o.ref && findItem(s, o.ref));
       s.items = s.items.filter((x) => x !== it);
@@ -506,6 +553,7 @@ export function describeOp(o, s = null) {
   switch (o.op) {
     case 'addItem': return `Add ${o.item.type || 'item'} "${o.item.name}"`;
     case 'updateItem': return `Update "${name(o.ref, findItem)}"`;
+    case 'setStatus': return `Mark "${name(o.ref, findItem)}" ${o.status ? STATUS_LABEL[guessStatus(o.status)]?.toLowerCase() || o.status : 'not seen yet'}`;
     case 'deleteItem': return `Delete item ${o.name ? `"${o.name}"` : o.ref}`;
     case 'importItems': return `Import ${o.items.length} items${o.file ? ` from ${o.file}` : ''}`;
     case 'addTrip': return `New trip "${o.name}"`;
@@ -722,6 +770,7 @@ export function costIn(it, ccy, fx) {
 // types: [type]; country, region: text match; trip: trip ref (only its items)
 // maxCost + costCurrency (+ fx): keep items that cost at most this (unknown cost kept unless knownCostOnly)
 // free: only free items
+// status: 'todo' (not done, incl. need to return) | 'unseen' | 'seen' | 'done' | 'return'
 // openAt: {day, minutes, month} keep items open then (unknown hours kept unless knownHoursOnly)
 // near: {lat,lng}; withinKm: straight-line radius; withinMins + modes: estimated travel time
 // sort: 'name' | 'distance' | 'time' | 'cost' (default: time/distance when near, else name)
@@ -739,6 +788,7 @@ export function search(s, f = {}) {
   if (f.region) list = list.filter((it) => norm(it.location.region).includes(norm(f.region)) || norm(it.location.address).includes(norm(f.region)));
   if (f.trip) { const t = findTrip(s, f.trip); list = list.filter((it) => t.items.includes(it.id)); }
   if (f.free) list = list.filter((it) => it.cost && it.cost.amount === 0);
+  if (f.status) list = list.filter((it) => statusMatches(it, f.status));
   if (f.maxCost != null && f.maxCost !== '') {
     const max = Number(f.maxCost);
     list = list.filter((it) => {
@@ -856,6 +906,7 @@ export const COLUMN_GUESSES = {
   mode: ['mode', 'transport mode', 'by'],
   connects: ['connects', 'links', 'stops', 'route', 'connects to', 'link to'],
   duration_mins: ['duration', 'duration mins', 'minutes', 'travel time', 'mins'],
+  status: ['status', 'seen', 'done', 'visited', 'been', 'seen done', 'been there'],
 };
 export const IMPORT_FIELDS = Object.keys(COLUMN_GUESSES);
 
@@ -887,6 +938,12 @@ export function rowsToItems(rows, map, { defaultType = 'scenic', defaultCurrency
     const name = v('name');
     if (!name) return;
     const raw = { id: uid('it_'), name, type: guessType(v('type')) || defaultType };
+    const stIn = get('status');
+    if (stIn !== undefined && String(stIn).trim() !== '') {
+      const st = guessStatus(stIn);
+      if (st === undefined) problems.push(`Row ${n + 2} "${name}": could not read status "${stIn}" (use done, return or leave empty)`);
+      else if (st) raw.status = st;
+    }
     for (const f of ['description', 'note', 'hours', 'country', 'region', 'address', 'tags', 'mode', 'connects', 'duration_mins', 'cost_note']) if (v(f)) raw[f] = v(f);
     if (raw.type === 'transport' && !raw.mode && guessMode(v('type'))) raw.mode = guessMode(v('type'));
     const link = v('link'); if (link) raw.link = /^https?:\/\//i.test(link) ? link : `https://${link}`;
