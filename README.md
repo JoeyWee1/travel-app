@@ -8,7 +8,9 @@ change is a commit to the data repo so all devices (and Jeeves on OpenClaw) stay
 
 - **Explore**: every place on an OpenStreetMap map, from world view down to street level,
   coloured by type, with transport links drawn between stations. Search by words, filter by
-  type, country, cost (converted between currencies), free only, open now or open at a time.
+  type, country, cost (converted between currencies), free only, seen / to do, open now or open at a time.
+  Mark any place **Seen** or **Need to return** from its pin or details; "To do" lists places not seen
+  yet plus the ones to go back to.
   Pick a place, your location or the map centre and filter by distance, or by estimated
   travel time using the modes you choose (walk, hike, bus, tram, metro, train, funicular, cable car, ferry, car, plane). Travel times
   also use your own saved routes (e.g. a Glacier Express linking Chur, St. Moritz and Zermatt).

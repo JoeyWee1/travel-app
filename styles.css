@@ -205,3 +205,19 @@ nav .count[hidden] { display: none; }
 a.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .popup-actions { display: flex; gap: 14px; align-items: center; margin-top: 4px; }
 .popup-actions .navlink { font-weight: 600; color: var(--accent); padding: 4px 0; }
+
+/* Seen / need to return marks */
+.stbadge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: .72rem; font-weight: 600; line-height: 1.5; vertical-align: 1px; }
+.stbadge.st-done { background: #e3e8e5; color: #44564c; }
+.stbadge.st-return { background: #fff1d6; color: #8a5a00; }
+.result.st-done .title { color: var(--text-secondary); }
+.result.st-done .thumb { opacity: .55; }
+.pin.st-done { opacity: .5; filter: saturate(.4); }
+.pin.st-return { border-color: #f0a400; border-width: 3px; }
+.stbtn.on { background: #e8efe9; border-color: #8aa596; }
+.popup-actions .stbtn { margin-right: 8px; }
+.popup-actions .stbtn.on { background: none; font-weight: 700; }
+.legend-st::before { display: none; }
+.pin-mini { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #888; border: 2px solid #fff; box-shadow: 0 0 0 1px #bbb; }
+.pin-mini.st-done { opacity: .45; }
+.pin-mini.st-return { border-color: #f0a400; box-shadow: none; }
