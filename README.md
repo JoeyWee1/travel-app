@@ -12,7 +12,7 @@ change is a commit to the data repo so all devices (and Jeeves on OpenClaw) stay
   Mark any place **Seen** or **Need to return** from its pin or details; "To do" lists places not seen
   yet plus the ones to go back to.
   Pick a place, your location or the map centre and filter by distance, or by estimated
-  travel time using the modes you choose (walk, hike, bus, tram, metro, train, funicular, cable car, ferry, car, plane). Travel times
+  travel time using the modes you choose (walk, hike, bike, bus, tram, metro, train, funicular, cable car, ferry, car, plane). Travel times
   also use your own saved routes (e.g. a Glacier Express linking Chur, St. Moritz and Zermatt).
 - **Trips**: add any place to a trip; each trip gets its own numbered map, ordering, and a
   link to open the route in Google Maps.
