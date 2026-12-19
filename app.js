@@ -134,10 +134,10 @@ const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const TYPE_LABEL = { scenic: 'Scenic', curiosity: 'Curiosity', active: 'Active', museum: 'Museum', experience: 'Experience', transport: 'Transport', hotel: 'Hotel', food: 'Food', town: 'Town' };
-const MODE_COLOR = { walk: '#666', hike: '#2e7d32', bus: '#f2a600', tram: '#00a888', metro: '#0b5cad', train: '#6a4ce2', funicular: '#ee7fac', cable_car: '#f47230', ferry: '#257de0', car: '#555', plane: '#c8312f', '': '#555' };
+const MODE_COLOR = { walk: '#666', hike: '#2e7d32', bike: '#9e9d24', bus: '#f2a600', tram: '#00a888', metro: '#0b5cad', train: '#6a4ce2', funicular: '#ee7fac', cable_car: '#f47230', ferry: '#257de0', car: '#555', plane: '#c8312f', '': '#555' };
 // Each mode has its own colour and line pattern; planes are also drawn as arcs.
-const MODE_DASH = { walk: '1 5', hike: '6 3', bus: '6 4', tram: null, metro: null, train: null, funicular: '2 4', cable_car: '1 6', ferry: '8 6', car: '4 4', plane: '10 8', '': null };
-const MODE_WEIGHT = { metro: 3, train: 3, ferry: 3, hike: 3 };
+const MODE_DASH = { walk: '1 5', hike: '6 3', bike: '3 3', bus: '6 4', tram: null, metro: null, train: null, funicular: '2 4', cable_car: '1 6', ferry: '8 6', car: '4 4', plane: '10 8', '': null };
+const MODE_WEIGHT = { metro: 3, train: 3, ferry: 3, hike: 3, bike: 3 };
 const LINE_OPACITY = 0.35; // transport lines stay in the background until a stop is clicked
 function lineStyle(mode, { strong = false } = {}) {
   const w = MODE_WEIGHT[mode] || 2;
@@ -714,7 +714,7 @@ function itemForm(id = null, { prefill = null, proposal = null } = {}) {
         <option value="self" ${it && conn.includes(it.id) ? 'selected' : ''}>This item itself (round trip)</option>
         <optgroup label="Stations and stops">${transportItems.map((x) => `<option value="${x.id}" ${conn.includes(x.id) ? 'selected' : ''}>${esc(x.name)}${core.describePlace(x) ? ` (${esc(core.describePlace(x))})` : ''}</option>`).join('')}</optgroup>
         <optgroup label="Other places (e.g. huts on a hike)">${otherStops.map((x) => `<option value="${x.id}" ${conn.includes(x.id) ? 'selected' : ''}>${esc(x.name)}${core.describePlace(x) ? ` (${esc(core.describePlace(x))})` : ''}</option>`).join('')}</optgroup>
-      </select><span class="hint">E.g. a "Glacier Express" train linking the Chur, St. Moritz and Zermatt stations, or a multi-day hike linking its huts in order.</span></label>
+      </select><span class="hint">E.g. a "Glacier Express" train linking the Chur, St. Moritz and Zermatt stations, a multi-day hike linking its huts in order, or a bike trail linking its start and end.</span></label>
     </fieldset>
     <div class="two"><label>Link<input name="link" type="url" value="${esc(v.link)}" placeholder="https://…"></label><label>Image URL<input name="image" type="url" value="${esc(v.image)}" placeholder="https://…"></label></div>
     <label>Tags<input name="tags" value="${esc((v.tags || []).join(', '))}" placeholder="rainy day, kids, sunset"></label>

@@ -23,7 +23,7 @@
 //   candidates: [{label, country, region, address, lat, lng, osm}] }
 
 export const TYPES = ['scenic', 'curiosity', 'active', 'museum', 'experience', 'transport', 'hotel', 'food', 'town'];
-export const MODES = ['walk', 'hike', 'bus', 'tram', 'metro', 'train', 'funicular', 'cable_car', 'ferry', 'car', 'plane'];
+export const MODES = ['walk', 'hike', 'bike', 'bus', 'tram', 'metro', 'train', 'funicular', 'cable_car', 'ferry', 'car', 'plane'];
 // Seen / done marks. '' = not seen yet. "To do" means not seen yet OR marked to go back.
 export const STATUSES = ['', 'done', 'return'];
 export const STATUS_LABEL = { '': 'Not seen yet', done: 'Seen / done', return: 'Need to return' };
@@ -53,13 +53,14 @@ export function statusMatches(it, f) {
   return st === f;
 }
 
-export const MODE_LABEL = { walk: 'Walk', hike: 'Multi-day hike', bus: 'Bus', tram: 'Tram', metro: 'Metro', train: 'Train', funicular: 'Funicular', cable_car: 'Cable car', ferry: 'Ferry', car: 'Car', plane: 'Plane' };
+export const MODE_LABEL = { walk: 'Walk', hike: 'Multi-day hike', bike: 'Bike', bus: 'Bus', tram: 'Tram', metro: 'Metro', train: 'Train', funicular: 'Funicular', cable_car: 'Cable car', ferry: 'Ferry', car: 'Car', plane: 'Plane' };
 
 // Rough door-to-door speeds used for travel time estimates.
 //   speed km/h, detour = road/track distance per straight-line km, wait = fixed minutes added
 export const MODE_SPEED = {
   walk: { speed: 4.5, detour: 1.25, wait: 0 },
   hike: { speed: 3, detour: 1.4, wait: 0 },
+  bike: { speed: 15, detour: 1.3, wait: 0 },
   bus: { speed: 35, detour: 1.35, wait: 10 },
   tram: { speed: 18, detour: 1.3, wait: 5 },
   metro: { speed: 32, detour: 1.25, wait: 5 },
@@ -71,7 +72,7 @@ export const MODE_SPEED = {
   plane: { speed: 650, detour: 1.05, wait: 120 },
 };
 // Shortest straight-line trip each mode is used for directly (no one takes a train 1 km).
-// Ferries, funiculars and cable cars only count along your own saved links.
+// Ferries, funiculars, cable cars, hikes and bike trails only count along your own saved links.
 const MIN_DIRECT_KM = { walk: 0, car: 0, bus: 1, tram: 0.5, metro: 1, train: 15, plane: 300 };
 // Modes that can take you from a station or stop to the place itself.
 const LOCAL_MODES = ['walk', 'bus', 'tram', 'metro', 'car'];
@@ -94,6 +95,7 @@ const MODE_WORDS = {
   funicular: ['funicular', 'cliff railway', 'standseilbahn', 'funiculaire', 'incline'],
   metro: ['metro', 'subway', 'underground', 'u-bahn', 'u bahn', 'tube'],
   tram: ['tram', 'tramway', 'streetcar', 'light rail', 'trolley'],
+  bike: ['bike', 'bicycle', 'cycle', 'cycling', 'cycleway', 'cycle trail', 'cycle track', 'e-bike', 'ebike', 'mountain bike', 'mtb'],
   hike: ['hike', 'hiking', 'trek', 'tramp', 'tramping', 'hut to hut', 'multi-day', 'great walk'],
   walk: ['walk', 'foot', 'walking'], bus: ['bus', 'coach', 'shuttle'], train: ['train', 'rail', 'railway'],
   ferry: ['ferry', 'boat', 'cruise', 'ship'], car: ['car', 'drive', 'driving', 'taxi'], plane: ['plane', 'flight', 'fly', 'air', 'airport'],
