@@ -986,6 +986,102 @@ function missingCoordsHtml() {
     </section>`;
 }
 
+// ---------- photo finder (free photos from Wikimedia Commons, looked up from this device) ----------
+
+let photoQ = null; // review: { ids, i, cands, loading } | auto: { auto: true, done, set, total }
+const PHOTO_STOP = new Set('the of and de la le du des der die das station stop walk track museum park new old house beach river airport road island bridge street centre center bay point square market restaurant hotel trail tower church lake valley village city castle temple shrine falls mount mt national start end top base cafe bar food hut jpg jpeg png file img dsc'.split(' '));
+const photoToks = (s) => new Set(String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[a-z0-9]{3,}/g)?.filter((w) => !PHOTO_STOP.has(w)) || []);
+const photoMissing = () => state.items.filter((it) => !it.image && core.hasCoords(it));
+const commonsUrl = (file) => `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file.replace(/ /g, '_'))}?width=800`;
+
+// Nearby Commons photos for a place, best first: file name matches the place's own name (not just its town), then nearest.
+async function commonsNear(it) {
+  const { lat, lng } = it.location;
+  const r = ['scenic', 'town', 'active'].includes(it.type) ? 1000 : 400;
+  const u = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=geosearch&ggscoord=${lat}%7C${lng}&ggsradius=${r}&ggsnamespace=6&ggslimit=40&prop=imageinfo%7Ccoordinates&colimit=max&iiprop=url&iiurlwidth=320`;
+  let d;
+  for (let a = 0; ; a++) {
+    // Commons sometimes asks busy clients to slow down; wait and try again a few times.
+    try { const res = await fetch(u); if (res.ok) { d = await res.json(); break; } if (a >= 3) throw new Error(`Wikimedia Commons answered ${res.status}`); } catch (ex) { if (a >= 3) throw new Error(`Couldn't reach Wikimedia Commons (${ex.message})`); }
+    await new Promise((r) => setTimeout(r, 1500 * (a + 1)));
+  }
+  const own = photoToks(it.name);
+  for (const w of photoToks([it.location.region, it.location.address, it.location.country].join(' '))) own.delete(w);
+  return Object.values(d.query?.pages || {})
+    .filter((p) => /\.(jpe?g|png|webp)$/i.test(p.title) && p.imageinfo?.[0]?.thumburl)
+    .map((p) => {
+      const c = p.coordinates?.[0];
+      const file = p.title.replace(/^File:/, '');
+      const hit = [...photoToks(file)].some((w) => own.has(w));
+      return { file, thumb: p.imageinfo[0].thumburl, dist: c ? Math.round(core.distanceKm({ lat, lng }, { lat: c.lat, lng: c.lon }) * 1000) : null, match: hit };
+    })
+    .sort((a, b) => (b.match - a.match) || ((a.dist ?? 1e9) - (b.dist ?? 1e9)))
+    .slice(0, 9);
+}
+
+function photosHtml() {
+  const miss = photoMissing();
+  const head = `<h2 style="margin-top:22px">Places without a photo (${miss.length})</h2>`;
+  if (photoQ?.auto) {
+    return `${head}<section class="card"><p>Checking ${photoQ.done} of ${photoQ.total}… added ${photoQ.set} photo(s).</p><div class="progress"><div style="width:${(photoQ.done / Math.max(1, photoQ.total)) * 100}%"></div></div><div class="row" style="margin-top:10px"><button data-action="photoStop">Stop</button></div></section>`;
+  }
+  if (photoQ) {
+    const it = state.items.find((x) => x.id === photoQ.ids[photoQ.i]);
+    if (!it) { photoQ = null; return photosHtml(); }
+    const cands = photoQ.cands || [];
+    return `${head}<section class="card">
+      <div class="row between"><h3>${esc(it.name)}</h3><span class="muted small">${photoQ.i + 1} of ${photoQ.ids.length}</span></div>
+      <p class="muted small">${esc([it.location.region, it.location.country].filter(Boolean).join(', '))}. Tap a photo to use it.</p>
+      ${photoQ.loading ? '<p class="muted">Looking for photos nearby…</p>' : photoQ.error ? `<p class="neg small">${esc(photoQ.error)}</p>` : cands.length ? `<div class="photo-grid">${cands.map((c, n) => `<button class="photo-pick${c.match ? ' match' : ''}" data-action="photoPick" data-n="${n}" title="${esc(c.file)}"><img src="${esc(c.thumb)}" alt="" loading="lazy"><span>${c.match ? 'Name match · ' : ''}${c.dist != null ? `${c.dist} m` : ''}</span></button>`).join('')}</div>` : '<p class="muted">No photos on Wikimedia Commons near this pin.</p>'}
+      <div class="row" style="margin-top:10px"><button data-action="photoSkip">Skip</button><button data-action="photoStop">Stop</button></div>
+    </section>`;
+  }
+  return `${head}<section class="card">
+    <p class="small">Looks for free photos on Wikimedia Commons taken near each pin. <b>Fill confident matches</b> adds a photo by itself only when the file name matches the place. <b>Review one by one</b> shows the nearby photos so you can pick or skip.</p>
+    <div class="row"><button class="primary" data-action="photoAuto" ${miss.length ? '' : 'disabled'}>Fill confident matches</button><button data-action="photoReview" ${miss.length ? '' : 'disabled'}>Review one by one</button></div>
+  </section>`;
+}
+
+async function photoLoad() {
+  const it = state.items.find((x) => x.id === photoQ.ids[photoQ.i]);
+  Object.assign(photoQ, { loading: true, error: '', cands: [] });
+  render();
+  try { photoQ.cands = await commonsNear(it); } catch (ex) { photoQ.error = ex.message; }
+  if (photoQ) { photoQ.loading = false; render(); }
+}
+
+function photoNext() {
+  photoQ.i++;
+  if (photoQ.i >= photoQ.ids.length) { photoQ = null; toast('Reviewed every place without a photo'); render(); return; }
+  photoLoad();
+}
+
+async function photoAuto() {
+  const miss = photoMissing();
+  photoQ = { auto: true, done: 0, set: 0, total: miss.length };
+  render();
+  for (const it of miss) {
+    if (!photoQ?.auto) break;
+    try {
+      const best = (await commonsNear(it))[0];
+      if (best?.match) {
+        const o = core.makeOp('updateItem', { ref: it.id, fields: { image: commonsUrl(best.file) } });
+        core.applyOp(core.cloneState(state), o);
+        pending.push(o); saveLS(LS.pending, pending); rebuild();
+        photoQ.set++;
+      }
+    } catch { /* skip this one */ }
+    photoQ.done++;
+    if (photoQ.done % 5 === 0 || photoQ.done === photoQ.total) render();
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  const n = photoQ?.set || 0;
+  photoQ = null;
+  scheduleSync(500);
+  toast(`Added ${n} photo(s). Use Review one by one for the rest.`);
+  render();
+}
+
 function renderImport(main) {
   if (!imp) {
     main.innerHTML = `
@@ -995,6 +1091,7 @@ function renderImport(main) {
         <p class="muted small">Once imported, the places are stored in your travel-data repo in its own format; the spreadsheet isn't needed any more.</p>
         <input type="file" id="imp-file" accept=".xlsx,.csv,.tsv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv">
       </section>
+      ${photosHtml()}
       ${missingCoordsHtml()}`;
     $('#imp-file').addEventListener('change', async (e) => {
       const file = e.target.files[0];
@@ -1293,6 +1390,15 @@ document.addEventListener('click', (e) => {
       }
       case 'cancelImport': imp = null; render(); break;
       case 'runImport': runImport(); break;
+      case 'photoAuto': photoAuto(); break;
+      case 'photoReview': { const ids = photoMissing().map((x) => x.id); if (ids.length) { photoQ = { ids, i: 0 }; photoLoad(); } break; }
+      case 'photoSkip': photoNext(); break;
+      case 'photoStop': photoQ = null; scheduleSync(500); render(); break;
+      case 'photoPick': {
+        const c = photoQ?.cands?.[Number(b.dataset.n)];
+        if (c) { act(core.makeOp('updateItem', { ref: photoQ.ids[photoQ.i], fields: { image: commonsUrl(c.file) } })); photoNext(); }
+        break;
+      }
       case 'pull': doSync(); break;
       case 'discard': if (confirm('Discard all unsaved changes on this device?')) { pending = []; saveLS(LS.pending, pending); rebuild(); render(); } break;
       case 'export': {
