@@ -126,7 +126,11 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .result .thumb { width: 64px; height: 64px; border-radius: 8px; object-fit: cover; background: var(--bg); display: flex; align-items: center; justify-content: center; color: var(--c); font-size: 1.4rem; font-weight: 700; }
 .result .title { font-weight: 600; }
 .result .meta { color: var(--text-secondary); font-size: .85rem; }
-.result .side { text-align: right; font-size: .85rem; white-space: nowrap; }
+.result .side { text-align: right; font-size: .85rem; white-space: nowrap; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.result .side:empty { display: none; }
+.findmap { display: inline-flex; align-items: center; gap: 4px; font-size: .8rem; padding: 4px 8px; min-height: 0; border-radius: 999px; white-space: nowrap; margin-top: auto; }
+.findmap svg { color: var(--c, currentColor); flex: none; }
+@media (max-width: 520px) { .findmap { padding: 6px 8px; } .findmap span { display: none; } .findmap::after { content: 'Map'; } }
 .typebadge { display: inline-flex; align-items: center; gap: 5px; font-size: .78rem; color: var(--text-secondary); }
 .typebadge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
 .pin { width: 22px; height: 22px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: var(--c); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
