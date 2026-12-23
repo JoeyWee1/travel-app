@@ -23,7 +23,8 @@ let pending = loadLS(LS.pending, []);
 let state = core.emptyState();
 let view = { tab: location.hash === '#proposals' ? 'proposals' : 'explore', trip: null };
 let sync = { busy: false, error: null, last: 0, timer: null };
-const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, status: '', maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: false, inView: true };
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, status: '', maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', month: '', seasonalOnly: false, near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: false, inView: true };
 // Transport lines start hidden on every load; the toggle only lasts for the session.
 let filters = Object.assign({}, DEFAULT_FILTERS, loadLS(LS.filters, {}), { lines: false });
 let liveFx = loadLS(LS.fx, null);
@@ -304,6 +305,9 @@ function renderExplore(main) {
         <h3>Opening hours</h3>
         <select id="f-open"><option value="any">Any time</option><option value="now" ${filters.open === 'now' ? 'selected' : ''}>Open now</option><option value="at" ${filters.open === 'at' ? 'selected' : ''}>Open at…</option></select>
         <input id="f-openat" type="datetime-local" value="${esc(filters.openAt)}" ${filters.open === 'at' ? '' : 'hidden'} style="margin-top:6px">
+        <h3>Season</h3>
+        <select id="f-month"><option value="">Any time of year</option><option value="now" ${filters.month === 'now' ? 'selected' : ''}>Happening this month (${core.MONTHS[new Date().getMonth()]})</option>${core.MONTHS.map((m, i) => `<option value="${i}" ${filters.month === String(i) ? 'selected' : ''}>Happening in ${MONTH_NAMES[i]}</option>`).join('')}</select>
+        <label class="check"><input id="f-seasonal" type="checkbox" ${filters.seasonalOnly ? 'checked' : ''}> Seasonal events and places only</label>
         <h3>Near</h3>
         ${filters.near ? `<div class="inline"><span><b>${esc(filters.near.name)}</b></span><button class="shrink" data-action="clearNear">Clear</button></div>` : `
         <div class="inline"><input id="f-near" placeholder="Place or one of your items" autocomplete="off"><button data-action="setNear">Go</button></div>
@@ -388,6 +392,8 @@ function renderExplore(main) {
   onInput('f-sort', 'sort');
   onInput('f-lines', 'lines', (el) => el.checked);
   onInput('f-openat', 'openAt');
+  onInput('f-month', 'month');
+  onInput('f-seasonal', 'seasonalOnly', (el) => el.checked);
   document.getElementById('f-open').addEventListener('change', (e) => {
     filters.open = e.target.value;
     $('#f-openat').hidden = filters.open !== 'at';
@@ -400,7 +406,7 @@ function renderExplore(main) {
 
 let typingTimer = null;
 function activeFilterCount() {
-  return [filters.q, filters.types.length, filters.country, filters.free, filters.status, filters.maxCost !== '', filters.open !== 'any', filters.near].filter(Boolean).length;
+  return [filters.q, filters.types.length, filters.country, filters.free, filters.status, filters.maxCost !== '', filters.open !== 'any', filters.month !== '' && filters.month != null, filters.seasonalOnly, filters.near].filter(Boolean).length;
 }
 
 function filtersChanged() {
@@ -417,6 +423,9 @@ function currentSearch() {
     sort: filters.sort || undefined,
   };
   if (filters.open === 'now') f.openAt = core.whenFromDate(new Date());
+  if (filters.month === 'now') f.month = new Date().getMonth();
+  else if (filters.month !== '' && filters.month != null) f.month = Number(filters.month);
+  if (filters.seasonalOnly) f.seasonalOnly = true;
   if (filters.open === 'at' && filters.openAt) f.openAt = core.whenFromDate(new Date(filters.openAt));
   if (filters.near) {
     f.near = filters.near;
@@ -620,7 +629,7 @@ function resultRow(r) {
   const it = r.item;
   const meta = [core.describePlace(it), core.describeCost(it)].filter(Boolean).join(' · ');
   const stops = r.fix ? [] : routeStops(it);
-  const side = r.fix ? ['<span class="neg">No map pin</span>'] : stops.length ? [`Route · ${stops.length} stops`] : [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : ''].filter(Boolean);
+  const side = r.fix ? ['<span class="neg">No map pin</span>'] : stops.length ? [`Route · ${stops.length} stops`] : [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : '', seasonBadge(it)].filter(Boolean);
   const find = !r.fix && onMap(it) ? `<button class="findmap" data-action="findOnMap" data-id="${it.id}" title="Zoom the map to ${esc(it.name)}"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a5 5 0 0 0-5 5c0 3.6 5 9 5 9s5-5.4 5-9a5 5 0 0 0-5-5z" fill="currentColor"/><circle cx="8" cy="6" r="1.8" fill="#fff"/></svg><span>Find on map</span></button>` : '';
   return `<div class="result t-${it.type}${it.status ? ` st-${it.status}` : ''}" role="button" tabindex="0" data-action="openItem" data-id="${it.id}">
     ${it.image ? `<img class="thumb" src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${esc(it.name.charAt(0).toUpperCase())}</span>`}
@@ -628,6 +637,16 @@ function resultRow(r) {
       ${it.description ? `<br><span class="meta">${esc(it.description.slice(0, 140))}${it.description.length > 140 ? '…' : ''}</span>` : ''}</span>
     <span class="side">${side.length ? `<span>${side.map((x) => (x.startsWith('<') ? x : esc(x))).join('<br>')}</span>` : ''}${find}</span>
   </div>`;
+}
+
+// ---------- seasons ----------
+
+// "Dec-Feb", green when it's on this month, grey when not.
+function seasonBadge(it) {
+  const txt = core.describeSeason(it);
+  if (!txt) return '';
+  const now = core.inSeason(it, new Date().getMonth());
+  return `<span class="${now ? 'pos' : 'muted'}" title="${now ? 'On this month' : 'Not on this month'}">${esc(txt)}</span>`;
 }
 
 // ---------- item detail ----------
@@ -651,6 +670,7 @@ function openItem(id) {
       ${ll ? `<dt>Coordinates</dt><dd>${esc(ll.replace(',', ', '))}</dd>` : '<dt>Map</dt><dd class="neg">No coordinates yet. Edit it and use “Find on map”.</dd>'}
       ${it.cost ? `<dt>Cost</dt><dd>${esc(core.describeCost(it))}</dd>` : ''}
       ${it.hours ? `<dt>Hours</dt><dd>${esc(it.hours)}${open === true ? ' · <span class="pos">open now</span>' : open === false ? ' · <span class="neg">closed now</span>' : ''}</dd>` : ''}
+      ${core.describeSeason(it) ? `<dt>Season</dt><dd>${esc(core.describeSeason(it))}${core.inSeason(it, new Date().getMonth()) ? ' · <span class="pos">on this month</span>' : ' · <span class="neg">not this month</span>'}${!it.season ? ' <span class="muted small">(from opening hours)</span>' : ''}</dd>` : ''}
       <dt>Seen?</dt><dd>${esc(core.STATUS_LABEL[it.status || ''])}${it.statusAt ? ` <span class="muted small">(marked ${esc(it.statusAt.slice(0, 10))})</span>` : ''}</dd>
       ${it.note ? `<dt>My note</dt><dd>${esc(it.note)}</dd>` : ''}
       ${it.link ? `<dt>Link</dt><dd><a href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">${esc(it.link)}</a></dd>` : ''}
@@ -701,11 +721,12 @@ function itemForm(id = null, { prefill = null, proposal = null } = {}) {
       <div class="two"><label>Latitude<input name="lat" type="number" step="any" value="${esc(v.location.lat ?? '')}"></label><label>Longitude<input name="lng" type="number" step="any" value="${esc(v.location.lng ?? '')}"></label></div>
       <div class="row"><button type="button" data-find>Find on map</button><span class="muted small" data-find-result>Looks up the address, or the name and place, on OpenStreetMap. You can also paste "lat, lng" into Latitude.</span></div>
     </fieldset>
-    <fieldset><legend>Cost and hours</legend>
+    <fieldset><legend>Cost, hours and season</legend>
       <div class="three"><label>Cost<input name="cost_amount" type="number" min="0" step="any" value="${esc(v.cost?.amount ?? '')}" placeholder="0 = free"></label>
         <label>Currency<input name="currency" value="${esc(v.cost?.currency || '')}" list="ccy-list" maxlength="3" autocomplete="off" style="text-transform:uppercase"><datalist id="ccy-list">${currenciesUsed().map((c) => `<option value="${c}">`).join('')}</datalist></label>
         <label>Cost note<input name="cost_note" value="${esc(v.cost?.note || '')}" placeholder="e.g. free on Sundays"></label></div>
       <label>Opening hours<input name="hours" value="${esc(v.hours)}" placeholder="Mo-Fr 09:00-17:00; Sa 10:00-16:00; Su off" autocomplete="off"><span class="hint">Also "24/7", or seasons like "Jun-Aug Mo-Su 10:00-18:00; Sep-May off". Leave blank if unknown.</span></label>
+      <label>Season<input name="season" value="${esc(v.season || '')}" placeholder="e.g. Dec-Feb, Jun-Aug, summer" autocomplete="off"><span class="hint">Months it happens or runs, for festivals, seasonal boats or winter-only events. Words like "summer" follow the hemisphere. Leave blank if it's all year.</span></label>
     </fieldset>
     <fieldset data-transport ${v.type === 'transport' ? '' : 'hidden'}><legend>Transport</legend>
       <div class="two"><label>Mode<select name="mode"><option value="">Station or stop (no mode)</option>${core.MODES.map((m) => `<option value="${m}" ${v.transport?.mode === m ? 'selected' : ''}>${core.MODE_LABEL[m]}</option>`).join('')}</select></label>
@@ -1087,7 +1108,7 @@ function renderImport(main) {
     main.innerHTML = `
       <h2>Import a spreadsheet</h2>
       <section class="card">
-        <p>Pick an Excel (.xlsx) or CSV file. Each row becomes a place. Columns are matched by their headings (Name, Type or Category, City, Country, Latitude, Longitude, Price, Currency, Opening hours, Link, Notes…) and you can fix the matching before anything is saved.</p>
+        <p>Pick an Excel (.xlsx) or CSV file. Each row becomes a place. Columns are matched by their headings (Name, Type or Category, City, Country, Latitude, Longitude, Price, Currency, Opening hours, Season, Link, Notes…) and you can fix the matching before anything is saved.</p>
         <p class="muted small">Once imported, the places are stored in your travel-data repo in its own format; the spreadsheet isn't needed any more.</p>
         <input type="file" id="imp-file" accept=".xlsx,.csv,.tsv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv">
       </section>
@@ -1116,7 +1137,7 @@ function renderImport(main) {
   const fresh = items.filter((r) => !dupNames.has(r.id));
   const noLL = fresh.filter((r) => !(r.lat != null && r.lat !== '') && !isRouteRow(r)).length;
   const unknownTypes = imp.map.type != null ? [...new Set(imp.body.map((r) => String(r[imp.map.type] ?? '').trim()).filter((x) => x && !core.guessType(x)))] : [];
-  const fieldLabel = { name: 'Name *', type: 'Type', description: 'Description', note: 'Note', link: 'Link', image: 'Image URL', cost: 'Cost', currency: 'Currency', cost_note: 'Cost note', hours: 'Opening hours', country: 'Country', region: 'Region / city', address: 'Address', lat: 'Latitude', lng: 'Longitude', coords: 'Coordinates ("lat, lng")', status: 'Seen / return', tags: 'Tags', mode: 'Transport mode', connects: 'Connects to (names, ; separated)', duration_mins: 'Duration (min)' };
+  const fieldLabel = { name: 'Name *', type: 'Type', description: 'Description', note: 'Note', link: 'Link', image: 'Image URL', cost: 'Cost', currency: 'Currency', cost_note: 'Cost note', hours: 'Opening hours', season: 'Season (months)', country: 'Country', region: 'Region / city', address: 'Address', lat: 'Latitude', lng: 'Longitude', coords: 'Coordinates ("lat, lng")', status: 'Seen / return', tags: 'Tags', mode: 'Transport mode', connects: 'Connects to (names, ; separated)', duration_mins: 'Duration (min)' };
   main.innerHTML = `
     <div class="row between"><h2>Import ${esc(imp.file)}</h2><button data-action="cancelImport">Start over</button></div>
     <section class="card">
