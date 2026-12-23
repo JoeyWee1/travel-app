@@ -13,6 +13,8 @@
 //   id, name, type, description, note, link, image, tags: [],
 //   cost: {amount, currency, note} | null,        amount 0 = free, null amount = unknown
 //   hours: "Mo-Fr 09:00-17:00; Sa 10:00-16:00",   simple opening hours ("24/7", "off" allowed)
+//   season: "Dec-Feb" | "Jun-Aug, Dec" | "",        months it happens or runs (seasonal events, summer-only
+//                                                   boats, winter festivals). Empty = all year (or see hours).
 //   location: {country, region, address, lat, lng},
 //   transport: {mode, connects: [itemId], duration_mins} | null   (only for type "transport")
 //   status: '' (not seen yet) | 'done' (seen / done) | 'return' (seen, want to go back),  statusAt: ISO date of the mark
@@ -389,6 +391,18 @@ export function cleanItem(f, base = null, s = null) {
   if (loc.lat != null) { loc.lat = Math.round(loc.lat * 1e6) / 1e6; loc.lng = Math.round(loc.lng * 1e6) / 1e6; }
   it.location = loc;
 
+  // season (months), after location so "summer" / "winter" follow the hemisphere
+  if (has('season')) {
+    const raw = text(f.season, 120);
+    if (!raw) it.season = '';
+    else {
+      const m = parseSeason(raw, loc.lat);
+      if (!m) fail(`could not read season "${raw}". Use months like "Dec-Feb", "Jun-Aug, Dec" or "Jul", or words like "summer", "winter", "all year"`);
+      it.season = m.size === 12 ? '' : formatMonths(m);
+    }
+  }
+  if (!it.season) delete it.season;
+
   // transport
   if (it.type === 'transport') {
     const tIn = has('transport') && f.transport && typeof f.transport === 'object' ? f.transport : f;
@@ -747,6 +761,84 @@ export function whenFromDate(d = new Date()) {
   return { day: (d.getDay() + 6) % 7, minutes: d.getHours() * 60 + d.getMinutes(), month: d.getMonth() };
 }
 
+// ---------- seasons ----------
+// item.season holds the months something happens or runs, e.g. "Dec-Feb" or "May-Sep, Dec".
+// Words are turned into months when the item is saved; summer/winter etc. follow the
+// hemisphere of the place (southern when lat < 0).
+
+export { MONTHS };
+const SEASON_WORDS = {
+  north: { spring: [2, 4], summer: [5, 7], autumn: [8, 10], fall: [8, 10], winter: [11, 1] },
+  south: { spring: [8, 10], summer: [11, 1], autumn: [2, 4], fall: [2, 4], winter: [5, 7] },
+};
+
+// Set of month numbers (0 = Jan), or null when it can't be read. lat picks the hemisphere for words.
+export function parseSeason(str, lat = null) {
+  let src = String(str || '').trim().toLowerCase();
+  if (!src) return null;
+  if (/^(all ?year|all year round|year[- ]round|always|any|every month|jan-dec)$/.test(src)) return new Set(MONTHS.map((_, i) => i));
+  const words = SEASON_WORDS[lat != null && lat < 0 ? 'south' : 'north'];
+  const out = new Set();
+  for (let part of src.split(/\s*(?:[,;&+\/]|\band\b)\s*/).filter(Boolean)) {
+    part = part.replace(/^(late|early|mid|mid-)\s*/, '').replace(/\s*(only|months?|season)$/, '').trim();
+    if (!part) continue;
+    const w = part.match(/^(spring|summer|autumn|fall|winter)$/);
+    if (w) { const [a, b] = words[w[1]]; for (let i = a; ; i = (i + 1) % 12) { out.add(i); if (i === b) break; } continue; }
+    const r = part.replace(/\s*(?:-|–|to|until|till|through)\s*/g, '-').replace(/\s+/g, '');
+    const m = expandRange(r, MONTHS);
+    if (!m || !m.size) return null;
+    for (const i of m) out.add(i);
+  }
+  return out.size ? out : null;
+}
+
+// Months back to text: {11,0,1} -> "Dec-Feb", {4,5,6,11} -> "May-Jul, Dec".
+export function formatMonths(set) {
+  const on = (i) => set.has(((i % 12) + 12) % 12);
+  if (MONTHS.every((_, i) => on(i))) return 'All year';
+  let start = 0;
+  while (on(start)) start++; // begin just after a gap so runs over New Year stay together
+  const parts = [];
+  for (let k = 1; k <= 12; k++) {
+    const i = (start + k) % 12;
+    if (on(i) && !on(i - 1)) {
+      let j = i;
+      while (on(j + 1)) j = (j + 1) % 12;
+      parts.push(i === j ? MONTHS[i] : `${MONTHS[i]}-${MONTHS[j]}`);
+    }
+  }
+  return parts.join(', ');
+}
+
+// Months an item happens or is open: its season, else months its opening hours leave open
+// ("Jun-Aug Mo-Su 10:00-18:00; Sep-May off" -> Jun-Aug). null = all year / unknown.
+export function seasonMonths(it) {
+  if (it.season) return parseSeason(it.season, it.location?.lat);
+  const h = it.hours ? parseHours(it.hours) : null;
+  if (!h || h.always || !h.rules.some((r) => r.months)) return null;
+  const out = new Set();
+  for (let m = 0; m < 12; m++) {
+    for (let d = 0; d < 7; d++) {
+      let spans = null;
+      for (const r of h.rules) { if (r.months && !r.months.has(m)) continue; if (r.days && !r.days.has(d)) continue; spans = r.spans; }
+      if (spans && spans.length) { out.add(m); break; }
+    }
+  }
+  return out.size === 12 || !out.size ? null : out;
+}
+
+// true when the item runs in `month` (0..11); items with no season count as all year.
+export function inSeason(it, month) {
+  const m = seasonMonths(it);
+  return !m || m.has(month);
+}
+
+// "Dec-Feb", or '' for all year / unknown.
+export function describeSeason(it) {
+  const m = seasonMonths(it);
+  return m ? formatMonths(m) : '';
+}
+
 // ---------- money ----------
 
 export function convert(amount, from, to, fx) {
@@ -774,6 +866,8 @@ export function costIn(it, ccy, fx) {
 // free: only free items
 // status: 'todo' (not done, incl. need to return) | 'unseen' | 'seen' | 'done' | 'return'
 // openAt: {day, minutes, month} keep items open then (unknown hours kept unless knownHoursOnly)
+// month: 0..11 keep items happening that month (all-year items kept unless seasonalOnly)
+// seasonalOnly: only items with a season (or seasonal opening hours)
 // near: {lat,lng}; withinKm: straight-line radius; withinMins + modes: estimated travel time
 // sort: 'name' | 'distance' | 'time' | 'cost' (default: time/distance when near, else name)
 export function search(s, f = {}) {
@@ -791,6 +885,8 @@ export function search(s, f = {}) {
   if (f.trip) { const t = findTrip(s, f.trip); list = list.filter((it) => t.items.includes(it.id)); }
   if (f.free) list = list.filter((it) => it.cost && it.cost.amount === 0);
   if (f.status) list = list.filter((it) => statusMatches(it, f.status));
+  if (f.seasonalOnly) list = list.filter((it) => seasonMonths(it));
+  if (f.month != null && f.month !== '') list = list.filter((it) => inSeason(it, Number(f.month)));
   if (f.maxCost != null && f.maxCost !== '') {
     const max = Number(f.maxCost);
     list = list.filter((it) => {
@@ -898,6 +994,7 @@ export const COLUMN_GUESSES = {
   currency: ['currency', 'ccy', 'cur'],
   cost_note: ['cost note', 'price note', 'cost notes'],
   hours: ['hours', 'opening hours', 'open', 'opening', 'opening times', 'times'],
+  season: ['season', 'seasons', 'months', 'when', 'season months', 'time of year', 'best time'],
   country: ['country', 'nation'],
   region: ['region', 'city', 'town', 'area', 'state', 'province', 'county', 'location'],
   address: ['address', 'addr', 'street'],
@@ -946,7 +1043,7 @@ export function rowsToItems(rows, map, { defaultType = 'scenic', defaultCurrency
       if (st === undefined) problems.push(`Row ${n + 2} "${name}": could not read status "${stIn}" (use done, return or leave empty)`);
       else if (st) raw.status = st;
     }
-    for (const f of ['description', 'note', 'hours', 'country', 'region', 'address', 'tags', 'mode', 'connects', 'duration_mins', 'cost_note']) if (v(f)) raw[f] = v(f);
+    for (const f of ['description', 'note', 'hours', 'season', 'country', 'region', 'address', 'tags', 'mode', 'connects', 'duration_mins', 'cost_note']) if (v(f)) raw[f] = v(f);
     if (raw.type === 'transport' && !raw.mode && guessMode(v('type'))) raw.mode = guessMode(v('type'));
     const link = v('link'); if (link) raw.link = /^https?:\/\//i.test(link) ? link : `https://${link}`;
     const image = v('image'); if (image && /^https?:\/\//i.test(image)) raw.image = image;
@@ -959,6 +1056,7 @@ export function rowsToItems(rows, map, { defaultType = 'scenic', defaultCurrency
     const check = (r) => { const { connects, ...rest } = r; cleanItem(rest, null, null); };
     const fieldOf = (msg) => {
       if (/opening hours/.test(msg)) return ['hours'];
+      if (/season/.test(msg)) return ['season'];
       if (/^(lat|give both lat)/.test(msg)) return ['lat', 'lng'];
       if (/currency/.test(msg)) return ['currency'];
       const m = msg.match(/^(\w+)/);
@@ -971,6 +1069,7 @@ export function rowsToItems(rows, map, { defaultType = 'scenic', defaultCurrency
         problems.push(`Row ${n + 2} (${name}): ${e.message}. Kept the row without it.`);
         for (const f of fields) {
           if (f === 'hours') raw.note = [raw.note, `Hours: ${raw.hours}`].filter(Boolean).join('\n');
+          if (f === 'season') raw.note = [raw.note, `Season: ${raw.season}`].filter(Boolean).join('\n');
           if (f === 'cost') raw.cost_note = String(raw.cost);
           if (f === 'currency' && raw.cost != null) { raw.cost_note = `${raw.cost} ${raw.currency}`; delete raw.cost; }
           delete raw[f];
