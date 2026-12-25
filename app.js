@@ -1,6 +1,7 @@
 import * as core from './core.js';
 import { GitHubStore } from './github.js';
 import { readSpreadsheet, splitHeader } from './sheets.js';
+import * as offline from './offline.js';
 
 // ---------- local storage ----------
 
@@ -22,7 +23,8 @@ let remote = loadLS(LS.cache, null);
 let pending = loadLS(LS.pending, []);
 let state = core.emptyState();
 let view = { tab: location.hash === '#proposals' ? 'proposals' : 'explore', trip: null };
-let sync = { busy: false, error: null, last: 0, timer: null };
+let sync = { busy: false, error: null, last: 0, timer: null, retry: 0 };
+let online = navigator.onLine !== false; // false once GitHub or the map can't be reached
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DEFAULT_FILTERS = { q: '', types: [], country: '', free: false, status: '', maxCost: '', costCcy: 'GBP', open: 'any', openAt: '', month: '', seasonalOnly: false, near: null, withinKm: '', withinMins: '', modes: ['walk', 'bus', 'tram', 'metro', 'train'], sort: '', lines: false, inView: true };
 // Transport lines start hidden on every load; the toggle only lasts for the session.
@@ -70,7 +72,7 @@ async function doSync() {
   try {
     const gh = store();
     for (let attempt = 0; attempt < 5; attempt++) {
-      const fresh = await gh.load();
+      const fresh = await gh.load(remote);
       remote = fresh;
       const sending = pending.slice();
       if (!sending.length) break;
@@ -93,19 +95,28 @@ async function doSync() {
       pending = pending.filter((o) => !sending.includes(o));
       break;
     }
-    saveLS(LS.cache, remote);
     saveLS(LS.pending, pending);
+    if (remote?.sha !== before) {
+      try { saveLS(LS.cache, remote); } catch { toast('This device is out of space, so the latest changes won\'t be here offline.', true); }
+    }
     sync.last = Date.now();
+    sync.retry = 0;
+    setOnline(true);
   } catch (e) {
-    sync.error = navigator.onLine === false ? 'Offline' : e.message;
+    // No status means the request never got an answer: no signal, or too weak to use.
+    sync.error = e.status ? e.message : 'Offline';
+    if (!e.status) setOnline(false);
     if (e.status === 401) sync.error = 'Token rejected (401). Check Settings.';
     if (e.status === 404) sync.error = 'Repo or branch not found (404). Check Settings and that the token can access travel-data.';
   } finally {
     sync.busy = false;
     const changed = remote?.sha !== before;
     rebuild();
-    if (changed || sync.error || view.tab === 'settings') render(); else renderStatus();
+    const typing = $('#main').contains(document.activeElement) && document.activeElement.matches('input, select, textarea');
+    if (changed || (view.tab === 'settings' && !typing)) render(); else renderStatus();
     if (pending.length && !sync.error) scheduleSync();
+    // Phones often don't announce a returning signal, so keep trying, less and less often.
+    if (!online) scheduleSync(Math.min(300, 15 * 2 ** sync.retry++) * 1000);
   }
   if (!fx().date) loadLiveFx();
 }
@@ -126,8 +137,16 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden' && pending.length) doSync();
   if (document.visibilityState === 'visible' && Date.now() - sync.last > 30000) doSync();
 });
-window.addEventListener('online', () => doSync());
-window.addEventListener('beforeunload', (e) => { if (pending.length) { doSync(); e.preventDefault(); } });
+window.addEventListener('online', () => { sync.retry = 0; if (configured()) doSync(); else setOnline(true); });
+window.addEventListener('offline', () => { sync.error = 'Offline'; setOnline(false); renderStatus(); });
+// Unsaved changes are kept on this device, so there is no need to hold anyone back while offline.
+window.addEventListener('beforeunload', (e) => { if (pending.length && online) { doSync(); e.preventDefault(); } });
+
+function setOnline(on) {
+  if (on === online) return;
+  online = on;
+  for (const m of maps) baseMap(m);
+}
 
 // ---------- helpers ----------
 
@@ -177,6 +196,7 @@ async function geocode(q) {
   const wait = lastGeocode + 1100 - Date.now();
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   lastGeocode = Date.now();
+  if (!online) throw new Error('Looking up places needs a connection. You can type or paste the coordinates instead.');
   const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&accept-language=en&q=${encodeURIComponent(q)}`);
   if (!r.ok) throw new Error(`Place lookup failed (${r.status})`);
   const res = await r.json();
@@ -203,11 +223,59 @@ function renderStatus() {
   let cls = 'ok', text = 'Saved';
   if (!configured()) { cls = 'warn'; text = 'Not connected'; }
   else if (sync.busy) { cls = 'busy'; text = pending.length ? 'Saving…' : 'Loading…'; }
+  else if (!online) { cls = 'off'; text = pending.length ? `Offline · ${pending.length} to sync` : 'Offline'; }
   else if (sync.error) { cls = 'err'; text = pending.length ? `${pending.length} unsaved · ${sync.error}` : sync.error; }
   else if (pending.length) { cls = 'busy'; text = `${pending.length} unsaved`; }
   el.className = `status ${cls}`;
   el.textContent = text;
-  el.title = sync.error || '';
+  el.title = online ? sync.error || '' : 'Changes are kept on this device and saved to GitHub when you are back online.';
+}
+
+// ---------- base map ----------
+// Online: OpenStreetMap's own tiles. Offline: the areas saved on this device (offline.js).
+
+const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+
+async function baseMap(map) {
+  map.setMaxZoom(19);
+  if (online) {
+    if (!map._osm) {
+      let bad = 0;
+      map._osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: OSM_ATTR })
+        .on('tileload', () => { bad = 0; })
+        // The map can lose its signal before anything else notices.
+        .on('tileerror', () => { if (++bad === 6 && online) doSync(); });
+    }
+    if (!map.hasLayer(map._osm)) map._osm.addTo(map);
+    if (map._saved) { map._saved.remove(); map._saved = null; }
+  } else if (!map._saved) {
+    try {
+      const layer = await offline.layer();
+      if (online || !maps.includes(map) || map._saved) return;
+      map._saved = layer.addTo(map);
+      if (map._osm) map._osm.remove();
+    } catch { /* no WebGL: keep whatever map pieces the browser still has */ }
+  }
+  offlineNote(map);
+}
+
+// Says on the map itself why it looks different or has no detail.
+function offlineNote(map) {
+  if (!map._note) {
+    map._note = L.control({ position: 'bottomleft' });
+    map._note.onAdd = () => L.DomUtil.create('div', 'offline-note');
+    map._note.addTo(map);
+    map.on('moveend', () => offlineNote(map));
+  }
+  const el = map._note.getContainer();
+  el.hidden = online;
+  if (online || !map._loaded) return;
+  const c = map.getCenter().wrap(), z = map.getZoom();
+  el.textContent = z > 5 && offline.savedZoomAt(c.lat, c.lng) < Math.min(z - 4, 12) ? 'Offline · this area isn\'t saved' : 'Offline map';
+}
+
+function refreshSavedMaps() {
+  for (const m of maps) if (m._saved) { m._saved.remove(); m._saved = null; baseMap(m); }
 }
 
 let maps = [];
@@ -332,7 +400,7 @@ function renderExplore(main) {
 
   const map = L.map('map', { worldCopyJump: true });
   maps.push(map);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+  baseMap(map);
   const markers = L.markerClusterGroup({ showCoverageOnHover: false, maxClusterRadius: 45 });
   const lines = L.layerGroup();
   const origin = L.layerGroup();
@@ -368,6 +436,17 @@ function renderExplore(main) {
     },
   });
   new Locate({ position: 'topright' }).addTo(map);
+  const SaveArea = L.Control.extend({
+    onAdd() {
+      const b = L.DomUtil.create('button', 'lines-toggle save-area');
+      b.type = 'button'; b.title = 'Save this part of the map for offline use';
+      b.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M4.5 7 8 10.5 11.5 7M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Save</span>';
+      L.DomEvent.disableClickPropagation(b);
+      L.DomEvent.on(b, 'click', () => saveAreaDialog(viewArea(map)));
+      return b;
+    },
+  });
+  new SaveArea({ position: 'topright' }).addTo(map);
   drawMyLocation();
   if (keepView) map.setView(keepView.center, keepView.zoom); else map.setView([30, 10], 2);
   map.on('popupopen', (e) => { e.popup.getElement().querySelectorAll('[data-action]').forEach((b) => b.addEventListener('click', () => map.closePopup())); });
@@ -632,7 +711,7 @@ function resultRow(r) {
   const side = r.fix ? ['<span class="neg">No map pin</span>'] : stops.length ? [`Route · ${stops.length} stops`] : [r.km != null ? kmText(r.km) : '', r.mins != null ? `~${core.formatMins(r.mins)} ${modeName(r.mode)}${r.via ? ` via ${r.via}` : ''}` : '', r.open === true ? '<span class="pos">Open</span>' : r.open === false ? '<span class="neg">Closed</span>' : '', seasonBadge(it)].filter(Boolean);
   const find = !r.fix && onMap(it) ? `<button class="findmap" data-action="findOnMap" data-id="${it.id}" title="Zoom the map to ${esc(it.name)}"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a5 5 0 0 0-5 5c0 3.6 5 9 5 9s5-5.4 5-9a5 5 0 0 0-5-5z" fill="currentColor"/><circle cx="8" cy="6" r="1.8" fill="#fff"/></svg><span>Find on map</span></button>` : '';
   return `<div class="result t-${it.type}${it.status ? ` st-${it.status}` : ''}" role="button" tabindex="0" data-action="openItem" data-id="${it.id}">
-    ${it.image ? `<img class="thumb" src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${esc(it.name.charAt(0).toUpperCase())}</span>`}
+    ${it.image ? `<img class="thumb" src="${esc(it.image)}" data-initial="${esc(it.name.charAt(0).toUpperCase())}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${esc(it.name.charAt(0).toUpperCase())}</span>`}
     <span><span class="title">${esc(it.name)}</span><br><span class="typebadge">${TYPE_LABEL[it.type]}${it.transport?.mode ? ` · ${modeName(it.transport.mode)}` : ''}</span>${statusBadge(it)}${meta ? `<span class="meta"> · ${esc(meta)}</span>` : ''}
       ${it.description ? `<br><span class="meta">${esc(it.description.slice(0, 140))}${it.description.length > 140 ? '…' : ''}</span>` : ''}</span>
     <span class="side">${side.length ? `<span>${side.map((x) => (x.startsWith('<') ? x : esc(x))).join('<br>')}</span>` : ''}${find}</span>
@@ -881,7 +960,7 @@ function renderTrip(main) {
   main.innerHTML = `
     <button class="link" data-action="back">← Trips</button>
     <div class="row between"><div><h2>${esc(t.name)}</h2><div class="muted">${t.start ? `${esc(t.start)}${t.end ? ` to ${esc(t.end)}` : ''} · ` : ''}${its.length} ${its.length === 1 ? 'place' : 'places'}</div></div>
-      <div class="row"><button data-action="editTrip" data-id="${t.id}">Edit</button><button class="danger" data-action="deleteTrip" data-id="${t.id}">Delete</button></div></div>
+      <div class="row wrap">${withLL.length ? `<button data-action="saveTrip" data-id="${t.id}">${offline.list().some((a) => a.id === `trip:${t.id}` && a.complete) ? 'Saved offline ✓' : 'Save offline'}</button>` : ''}<button data-action="editTrip" data-id="${t.id}">Edit</button><button class="danger" data-action="deleteTrip" data-id="${t.id}">Delete</button></div></div>
     ${t.note ? `<p>${esc(t.note)}</p>` : ''}
     ${withLL.length ? '<div id="tripmap" class="map small"></div>' : ''}
     ${gmaps ? `<p class="small"><a href="${gmaps}" target="_blank" rel="noopener noreferrer">Open the route in Google Maps</a>${withLL.length > 10 ? ' (first 10 stops)' : ''}</p>` : ''}
@@ -897,7 +976,7 @@ function renderTrip(main) {
     const map = L.map('tripmap');
     maps.push(map);
     setTimeout(drawMyLocation, 0);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+    baseMap(map);
     const pts = [];
     its.forEach((it, i) => {
       if (!core.hasCoords(it)) return;
@@ -910,6 +989,102 @@ function renderTrip(main) {
     if (pts.length === 1) map.setView(pts[0], 12); else map.fitBounds(pts, { padding: [30, 30], maxZoom: 14 });
     map.on('popupopen', (e) => { e.popup.getElement().querySelectorAll('[data-action]').forEach((b) => b.addEventListener('click', () => map.closePopup())); });
   }
+}
+
+// ---------- saved offline areas ----------
+
+const mb = (n) => (n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1000))} KB`);
+const plural = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+const inBounds = (it, b) => core.hasCoords(it) && it.location.lat >= b.south && it.location.lat <= b.north && [0, 360, -360].some((d) => it.location.lng + d >= b.west && it.location.lng + d <= b.east);
+
+function viewArea(map) {
+  const v = map.getBounds();
+  const bounds = { west: v.getWest(), east: Math.min(v.getEast(), v.getWest() + 359.99), south: v.getSouth(), north: v.getNorth() };
+  const count = {};
+  for (const it of state.items) if (inBounds(it, bounds)) for (const k of [it.location.region, it.location.country]) if (k) count[k] = (count[k] || 0) + 1;
+  const its = state.items.filter((it) => inBounds(it, bounds)).length;
+  // Named after the town if nearly everything is in one, else the country.
+  const regions = new Set(state.items.map((it) => it.location.region));
+  const best = Object.entries(count).filter(([, n]) => n >= its * 0.6).sort((a, b) => regions.has(b[0]) - regions.has(a[0]) || b[1] - a[1])[0];
+  return { id: core.uid('area_'), kind: 'view', name: best ? best[0] : '', bounds };
+}
+
+function tripArea(t) {
+  const pts = core.tripItems(state, t).filter(core.hasCoords).map((x) => x.location);
+  const lats = pts.map((p) => p.lat), lngs = pts.map((p) => p.lng);
+  const pad = 0.05;
+  return { id: `trip:${t.id}`, kind: 'trip', trip: t.id, name: t.name, bounds: { west: Math.min(...lngs) - pad, east: Math.max(...lngs) + pad, south: Math.min(...lats) - pad, north: Math.max(...lats) + pad } };
+}
+
+// What to download for an area as things are now: places may have been added since it was saved.
+function areaJob(a) {
+  const trip = a.trip && state.trips.find((t) => t.id === a.trip);
+  const base = trip && core.tripItems(state, trip).some(core.hasCoords) ? { ...a, ...tripArea(trip) } : a;
+  const its = trip ? core.tripItems(state, trip) : state.items.filter((it) => inBounds(it, base.bounds));
+  return { id: base.id, kind: base.kind, trip: base.trip || null, name: base.name, bounds: base.bounds, points: its.filter(core.hasCoords).map((x) => ({ lat: x.location.lat, lng: x.location.lng })), photos: its.map((x) => x.image).filter((u) => /^https:/.test(u || '')) };
+}
+
+const detailText = (z) => (z >= 14 ? 'every street' : z >= 12 ? 'most roads and paths' : z >= 9 ? 'main roads and towns' : 'only cities and motorways');
+
+function saveAreaDialog(area, { refresh = false } = {}) {
+  if (!online) { toast('Saving a map needs a connection', true); return; }
+  const job = areaJob(area);
+  const p = offline.plan(job);
+  const photos = Math.min(new Set(job.photos).size, offline.MAX_PHOTOS);
+  const existing = offline.list().find((a) => a.id === area.id);
+  const dlg = $('#dialog');
+  dlg.className = '';
+  dlg.innerHTML = `<form class="form">
+    <h2>${existing ? 'Update offline copy' : 'Save for offline'}</h2>
+    <label>Name<input name="name" required maxlength="60" value="${esc(job.name)}" placeholder="e.g. Kyoto" ${job.kind === 'trip' ? 'readonly' : ''}></label>
+    <p style="margin:0">The map will show <b>${detailText(p.areaZoom)}</b> across the whole area${p.placeZoom > p.areaZoom ? `, and <b>${detailText(p.placeZoom)}</b> around your ${plural(job.points.length, 'place')}` : ''}.${p.areaZoom < 12 && job.kind === 'view' ? ' Zoom in first if you want more detail everywhere.' : ''}</p>
+    <p class="muted small" style="margin:0">Up to about ${mb(p.estimate)} of map${photos ? `, plus ${plural(photos, 'photo')}` : ''}. Wi-Fi is best. Keep the app open until it finishes.</p>
+    <div data-prog hidden><div class="progress"><div style="width:0"></div></div><p class="muted small" data-msg style="margin:6px 0 0"></p></div>
+    <p class="error" hidden></p>
+    <div class="row end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">${existing ? 'Update' : 'Save'}</button></div>
+  </form>`;
+  const form = dlg.querySelector('form');
+  const cancel = form.querySelector('[data-close]');
+  const err = form.querySelector('.error');
+  const ctl = new AbortController();
+  let running = false;
+  cancel.onclick = () => { if (running) ctl.abort(); else dlg.close(); };
+  dlg.addEventListener('close', () => ctl.abort(), { once: true });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (running) return;
+    running = true;
+    form.querySelector('[type=submit]').disabled = true;
+    cancel.textContent = 'Stop';
+    err.hidden = true;
+    form.querySelector('[data-prog]').hidden = false;
+    const bar = form.querySelector('.progress > div'), msg = form.querySelector('[data-msg]');
+    msg.textContent = 'Starting…';
+    const lock = await navigator.wakeLock?.request('screen').catch(() => null);
+    try {
+      const a = await offline.save({ ...job, name: form.name.value.trim() }, { signal: ctl.signal, refresh, onProgress: ({ done, total, bytes }) => { bar.style.width = `${(done / total) * 100}%`; msg.textContent = `${done.toLocaleString()} of ${total.toLocaleString()} · ${mb(bytes)}`; } });
+      if (a.complete) toast(`${a.name} is ready offline${a.photoFails ? ` (${plural(a.photoFails, 'photo')} couldn't be saved)` : ''}`);
+      else toast(`${a.problem} Settings → Offline has what was saved.`, true);
+      if (form.isConnected && dlg.open) dlg.close();
+      if (view.tab !== 'explore') render();
+    } catch (ex) {
+      err.textContent = `Couldn't save: ${ex.message}`; err.hidden = false;
+      form.querySelector('[type=submit]').disabled = false; cancel.textContent = 'Cancel';
+    } finally { running = false; lock?.release().catch(() => {}); }
+  });
+  if (!dlg.open) dlg.showModal();
+}
+
+function offlineCard() {
+  const areas = offline.list();
+  return `<section class="card" id="offline-card">
+      <h3>Offline</h3>
+      <p class="muted small">Your places, trips and notes always work without a signal, and changes you make are saved to GitHub once you're back online. Street maps and photos need saving first: open the area on the Explore map and press <b>Save</b>, or press <b>Save offline</b> on a trip.</p>
+      ${areas.map((a) => `<div class="offline-row">
+        <div><b>${esc(a.name)}</b><div class="muted small">${a.kind === 'trip' ? 'Trip · ' : ''}${mb(a.bytes)}${a.savedAt ? ` · saved ${esc(a.savedAt.slice(0, 10))}` : ''}${a.photos.length ? ` · ${plural(a.photos.length, 'photo')}` : ''}</div>${a.complete ? '' : `<div class="neg small">Not finished. ${esc(a.problem)}</div>`}</div>
+        <div class="row"><button data-action="updateArea" data-id="${esc(a.id)}">${a.complete ? 'Update' : 'Finish'}</button><button class="danger" data-action="deleteArea" data-id="${esc(a.id)}">Delete</button></div>
+      </div>`).join('') || '<p class="muted">No areas saved on this device yet.</p>'}
+    </section>`;
 }
 
 // ---------- proposals (from the Chrome extension) ----------
@@ -959,7 +1134,7 @@ function renderProposals(main) {
   if (!main.querySelector('#propmap')) return;
   const map = L.map('propmap');
   maps.push(map);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+  baseMap(map);
   const pts = [];
   ps.forEach((p, i) => {
     const f = proposalFields(p);
@@ -978,7 +1153,7 @@ function proposalCard(p, i) {
   const cands = p.candidates || [];
   const src = p.source || {};
   return `<article class="card proposal t-${f.type}" id="prop-${esc(p.id)}">
-    ${f.image ? `<img class="thumb" src="${esc(f.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${i + 1}</span>`}
+    ${f.image ? `<img class="thumb" src="${esc(f.image)}" data-initial="${i + 1}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb">${i + 1}</span>`}
     <div class="body">
       <div class="row between"><h3 style="margin:0">${core.hasCoords(f) ? `<span class="muted">${i + 1}.</span> ` : ''}${esc(f.name)}</h3><span class="typebadge">${TYPE_LABEL[f.type] || esc(f.type)}${f.transport?.mode ? ` · ${modeName(f.transport.mode)}` : ''}</span></div>
       <div class="muted small">${place ? esc(place) : '<span class="neg">Location not found. Use Edit and approve, or pick a match below.</span>'}${f.hours ? ` · ${esc(f.hours)}` : ''}${f.cost && f.cost.amount === 0 ? ' · free' : ''}</div>
@@ -1237,6 +1412,7 @@ function renderSettings(main) {
       <label class="check" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="set-loc" ${locOn ? 'checked' : ''}> Show my location on the map</label>
       <p class="muted small">Off by default. When you turn it on, your browser asks for location permission. Your position is only used on this device to draw the blue dot and for "near my location" searches; it is never saved to GitHub. Turning this off stops tracking straight away.</p>
     </section>
+    ${offlineCard()}
     <section class="card">
       <h3>Sync</h3>
       <p class="muted">${state.items.length} place(s), ${state.trips.length} trip(s). ${pending.length ? `${pending.length} change(s) waiting to be saved.` : 'Everything is saved.'} ${sync.error ? `Last error: ${esc(sync.error)}` : ''}</p>
@@ -1420,7 +1596,14 @@ document.addEventListener('click', (e) => {
         if (c) { act(core.makeOp('updateItem', { ref: photoQ.ids[photoQ.i], fields: { image: commonsUrl(c.file) } })); photoNext(); }
         break;
       }
-      case 'pull': doSync(); break;
+      case 'pull': sync.retry = 0; doSync(); break;
+      case 'saveTrip': { const t = state.trips.find((x) => x.id === id); if (t) saveAreaDialog(tripArea(t)); break; }
+      case 'updateArea': { const ar = offline.list().find((x) => x.id === id); if (ar) saveAreaDialog(ar, { refresh: ar.complete }); break; }
+      case 'deleteArea': {
+        const ar = offline.list().find((x) => x.id === id);
+        if (ar && confirm(`Delete the offline copy of "${ar.name}"? Your places are not affected.`)) offline.remove(id).then(() => { toast('Deleted'); refreshSavedMaps(); render(); }, (ex) => toast(ex.message, true));
+        break;
+      }
       case 'discard': if (confirm('Discard all unsaved changes on this device?')) { pending = []; saveLS(LS.pending, pending); rebuild(); render(); } break;
       case 'export': {
         const blob = new Blob([JSON.stringify(core.filesFromState(state, { includeFx: true }), null, 2)], { type: 'application/json' });
@@ -1457,7 +1640,16 @@ function toast(msg, isErr = false) {
 
 // ---------- start ----------
 
-function start() {
+// A photo that can't load (offline and not saved, or a dead link) gives way to the place's initial.
+document.addEventListener('error', (e) => {
+  const im = e.target;
+  if (im.tagName !== 'IMG') return;
+  if (im.matches('.hero-img')) im.remove();
+  else if (im.matches('.thumb')) { const s = document.createElement('span'); s.className = 'thumb'; s.textContent = im.dataset.initial || ''; im.replaceWith(s); }
+}, true);
+
+async function start() {
+  await Promise.race([offline.init(), new Promise((r) => setTimeout(r, 2000))]);
   startLocation();
   rebuild();
   render();

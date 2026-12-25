@@ -25,8 +25,25 @@ change is a commit to the data repo so all devices (and Jeeves on OpenClaw) stay
   Highlight a place name on any page, right-click → Propose; it arrives here looked up and
   filled in (location, type, description, photo, hours). Approve, edit and approve, or dismiss.
 
+## Offline
+
+- The app, your places, trips and notes open without a signal. Changes are queued on the device
+  and committed once GitHub can be reached again; on a weak signal the stored copy opens after
+  about 3 seconds.
+- Street maps and photos are saved per area: **Save** on the Explore map saves what is in view,
+  **Save offline** on a trip saves its places. **Settings → Offline** lists, updates and deletes them.
+- Without a saved area the map shows a bundled world outline (`world.json`, Natural Earth).
+- Saved maps are vector tiles from [OpenFreeMap](https://openfreemap.org), which allows
+  user-started offline downloads of up to 3,000 tiles and 50 MB with 4 parallel requests. Keep
+  those limits in `offline.js`. OpenStreetMap's own tile server doesn't allow offline use, so its
+  tiles are never stored by the app.
+- Needs a connection: looking up places or photos, exchange rates, and opening links.
+- Bump `CACHE` in `sw.js` whenever app files change. The expenses and miles apps share this
+  site's storage, so a service worker must only delete its own caches.
+
 See [SETUP.md](SETUP.md) for the steps to turn it on.
 
 `core.js` and `sheets.js` are shared with the CLI in travel-data (`tools/core.mjs`,
-`tools/sheets.mjs`). If you change one, copy it to the other. Leaflet and
-Leaflet.markercluster are vendored under `vendor/` (BSD-2 / MIT).
+`tools/sheets.mjs`). If you change one, copy it to the other. Leaflet,
+Leaflet.markercluster, MapLibre GL JS and its Leaflet plugin are vendored under `vendor/`
+(BSD-2 / MIT / BSD-3 / ISC).
