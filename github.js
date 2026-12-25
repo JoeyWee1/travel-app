@@ -13,7 +13,7 @@ export class GitHubStore {
     this.blobCache = new Map();
   }
 
-  async api(path, { method = 'GET', body } = {}) {
+  async api(path, { method = 'GET', body, timeout = 20000 } = {}) {
     const r = await fetch(`${API}/repos/${this.owner}/${this.repo}${path}`, {
       method,
       headers: {
@@ -24,6 +24,7 @@ export class GitHubStore {
       },
       body: body ? JSON.stringify(body) : undefined,
       cache: 'no-store',
+      signal: AbortSignal.timeout(timeout), // a weak signal can otherwise hang for minutes
     });
     if (!r.ok) {
       let msg = `${r.status} ${r.statusText}`;
@@ -41,15 +42,17 @@ export class GitHubStore {
   }
 
   // Returns { sha, files: { path: text } } for the data files at the head of the branch.
-  async load() {
+  // `known` is the last result: if the branch hasn't moved, nothing is downloaded again.
+  async load(known = null) {
     const sha = await this.head();
+    if (known?.sha === sha) return known;
     const commit = await this.api(`/git/commits/${sha}`);
     const tree = await this.api(`/git/trees/${commit.tree.sha}?recursive=1`);
     const wanted = tree.tree.filter((e) => e.type === 'blob' && this.pattern.test(e.path));
     const files = {};
     await Promise.all(wanted.map(async (e) => {
       if (!this.blobCache.has(e.sha)) {
-        const b = await this.api(`/git/blobs/${e.sha}`);
+        const b = await this.api(`/git/blobs/${e.sha}`, { timeout: 120000 });
         this.blobCache.set(e.sha, decodeBase64(b.content));
       }
       files[e.path] = this.blobCache.get(e.sha);
@@ -63,6 +66,7 @@ export class GitHubStore {
     const parent = await this.api(`/git/commits/${parentSha}`);
     const tree = await this.api('/git/trees', {
       method: 'POST',
+      timeout: 120000,
       body: {
         base_tree: parent.tree.sha,
         tree: Object.entries(changes).map(([path, content]) => ({ path, mode: '100644', type: 'blob', content })),
