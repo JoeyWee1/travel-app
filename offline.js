@@ -69,9 +69,10 @@ function around({ lat, lng }, km) {
   return { west: lng - dLng, east: lng + dLng, south: lat - dLat, north: lat + dLat };
 }
 
-// Rough download size of one tile at each zoom, for planning. Measured on the Zürich extract, which
-// is dense, so real downloads are usually smaller.
-const TILE_KB = [27, 28, 26, 23, 95, 159, 155, 276, 237, 216, 135, 83, 52, 34, 41];
+// Average download size of one tile at each zoom, for planning. Sampled from OpenFreeMap in
+// December 2026 around saved places (which sit in towns) and in the country between them.
+const AREA_KB = [49, 113, 424, 250, 170, 150, 100, 110, 85, 90, 60, 38, 35, 30, 65];
+const PLACE_KB = [49, 113, 424, 250, 170, 160, 100, 125, 110, 125, 77, 51, 49, 47, 100];
 const RADIUS_KM = (z) => (z >= 14 ? 3 : z >= 12 ? 6 : 15);
 
 // Chooses the tiles for an area: the whole world in outline, the area itself as closely as the
@@ -80,15 +81,15 @@ export function plan({ bounds, points = [] }) {
   const maxKB = (MAX_BYTES * 0.9) / 1000;
   const keys = new Set();
   let kb = 0;
-  const add = (set, more, z) => { for (const k of more) if (!set.has(k)) { set.add(k); kb += TILE_KB[z]; } };
-  for (let z = 0; z <= 3; z++) add(keys, boxTiles({ west: -180, east: 179.999, north: 85, south: -85 }, z).keys(), z);
+  const add = (set, more, z, size = AREA_KB) => { for (const k of more) if (!set.has(k)) { set.add(k); kb += size[z]; } };
+  for (let z = 0; z <= 2; z++) add(keys, boxTiles({ west: -180, east: 179.999, north: 85, south: -85 }, z).keys(), z);
   const share = points.length ? 0.5 : 1;
-  let areaZoom = 3;
-  for (let z = 4; z <= MAX_ZOOM; z++) {
+  let areaZoom = 2;
+  for (let z = 3; z <= MAX_ZOOM; z++) {
     const box = boxTiles(bounds, z);
-    if (keys.size + box.count > MAX_TILES * share || kb + box.count * TILE_KB[z] > maxKB * share) {
+    if (keys.size + box.count > MAX_TILES * share || kb + box.count * AREA_KB[z] > maxKB * share) {
       // A small area may still fit whole when it is only the places' share that is in the way.
-      if (z < 12 || keys.size + box.count > MAX_TILES || kb + box.count * TILE_KB[z] > maxKB) break;
+      if (z < 12 || keys.size + box.count > MAX_TILES || kb + box.count * AREA_KB[z] > maxKB) break;
     }
     add(keys, box.keys(), z);
     areaZoom = z;
@@ -99,7 +100,7 @@ export function plan({ bounds, points = [] }) {
     search: for (let top = MAX_ZOOM; top > areaZoom; top--) {
       for (const f of [1, 0.6, 0.35, 0.15, 0]) {
         const set = new Set(base); kb = baseKb;
-        for (let z = areaZoom + 1; z <= top; z++) for (const p of points) add(set, boxTiles(around(p, RADIUS_KM(z) * f), z).keys(), z);
+        for (let z = areaZoom + 1; z <= top; z++) for (const p of points) add(set, boxTiles(around(p, RADIUS_KM(z) * f), z).keys(), z, PLACE_KB);
         if (set.size <= MAX_TILES && kb <= maxKB) { set.forEach((k) => keys.add(k)); placeZoom = top; break search; }
         kb = baseKb;
       }
@@ -139,8 +140,9 @@ export async function save({ id, name, kind, trip = null, bounds, points = [], p
   const have = new Set((await cache.keys()).map((r) => r.url));
   const needPhotos = urls.filter((u) => refresh || !have.has(new URL(u).href));
   const total = need.length + needPhotos.length;
-  let done = 0, bytes = 0, wire = 0, failed = 0, photoFails = 0, stop = '';
-  const tick = () => onProgress({ done: ++done, total, bytes });
+  // `bytes` is space used here; tiles arrive compressed, so `wire` (downloaded) is about a third.
+  let done = 0, bytes = 0, wire = 0, photoBytes = 0, failed = 0, photoFails = 0, stop = '';
+  const tick = () => onProgress({ done: ++done, total, bytes: wire + photoBytes });
 
   try {
     if (need.length) {
@@ -174,7 +176,7 @@ export async function save({ id, name, kind, trip = null, bounds, points = [], p
             break;
           }
         }
-        if (wire > MAX_BYTES) stop = 'Reached the 50 MB limit for one download. Save a smaller area for full detail.';
+        if (wire > MAX_BYTES) stop = 'Reached the 50 MB limit for one download. Press Finish to carry on.';
         tick();
       });
     }
@@ -185,6 +187,7 @@ export async function save({ id, name, kind, trip = null, bounds, points = [], p
         try {
           const r = await fetchPhoto(direct.get(url) || url, signal);
           bytes += r.size;
+          photoBytes += r.size;
           await cache.put(url, r.response);
         } catch (e) {
           if (isFull(e)) stop = 'This device is out of space.'; else photoFails++;

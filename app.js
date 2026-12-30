@@ -1038,7 +1038,7 @@ function saveAreaDialog(area, { refresh = false } = {}) {
     <h2>${existing ? 'Update offline copy' : 'Save for offline'}</h2>
     <label>Name<input name="name" required maxlength="60" value="${esc(job.name)}" placeholder="e.g. Kyoto" ${job.kind === 'trip' ? 'readonly' : ''}></label>
     <p style="margin:0">The map will show <b>${detailText(p.areaZoom)}</b> across the whole area${p.placeZoom > p.areaZoom ? `, and <b>${detailText(p.placeZoom)}</b> around your ${plural(job.points.length, 'place')}` : ''}.${p.areaZoom < 12 && job.kind === 'view' ? ' Zoom in first if you want more detail everywhere.' : ''}</p>
-    <p class="muted small" style="margin:0">Up to about ${mb(p.estimate)} of map${photos ? `, plus ${plural(photos, 'photo')}` : ''}. Wi-Fi is best. Keep the app open until it finishes.</p>
+    <p class="muted small" style="margin:0">About ${mb(p.estimate)} of map${photos ? `, plus ${plural(photos, 'photo')}` : ''}. Wi-Fi is best. Keep the app open until it finishes.</p>
     <div data-prog hidden><div class="progress"><div style="width:0"></div></div><p class="muted small" data-msg style="margin:6px 0 0"></p></div>
     <p class="error" hidden></p>
     <div class="row end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">${existing ? 'Update' : 'Save'}</button></div>
@@ -1062,7 +1062,7 @@ function saveAreaDialog(area, { refresh = false } = {}) {
     msg.textContent = 'Starting…';
     const lock = await navigator.wakeLock?.request('screen').catch(() => null);
     try {
-      const a = await offline.save({ ...job, name: form.name.value.trim() }, { signal: ctl.signal, refresh, onProgress: ({ done, total, bytes }) => { bar.style.width = `${(done / total) * 100}%`; msg.textContent = `${done.toLocaleString()} of ${total.toLocaleString()} · ${mb(bytes)}`; } });
+      const a = await offline.save({ ...job, name: form.name.value.trim() }, { signal: ctl.signal, refresh, onProgress: ({ done, total, bytes }) => { bar.style.width = `${(done / total) * 100}%`; msg.textContent = `${done.toLocaleString()} of ${total.toLocaleString()} · ${mb(bytes)} downloaded`; } });
       if (a.complete) toast(`${a.name} is ready offline${a.photoFails ? ` (${plural(a.photoFails, 'photo')} couldn't be saved)` : ''}`);
       else toast(`${a.problem} Settings → Offline has what was saved.`, true);
       if (form.isConnected && dlg.open) dlg.close();
@@ -1081,7 +1081,7 @@ function offlineCard() {
       <h3>Offline</h3>
       <p class="muted small">Your places, trips and notes always work without a signal, and changes you make are saved to GitHub once you're back online. Street maps and photos need saving first: open the area on the Explore map and press <b>Save</b>, or press <b>Save offline</b> on a trip.</p>
       ${areas.map((a) => `<div class="offline-row">
-        <div><b>${esc(a.name)}</b><div class="muted small">${a.kind === 'trip' ? 'Trip · ' : ''}${mb(a.bytes)}${a.savedAt ? ` · saved ${esc(a.savedAt.slice(0, 10))}` : ''}${a.photos.length ? ` · ${plural(a.photos.length, 'photo')}` : ''}</div>${a.complete ? '' : `<div class="neg small">Not finished. ${esc(a.problem)}</div>`}</div>
+        <div><b>${esc(a.name)}</b><div class="muted small">${a.kind === 'trip' ? 'Trip · ' : ''}${mb(a.bytes)} on this device${a.savedAt ? ` · saved ${esc(a.savedAt.slice(0, 10))}` : ''}${a.photos.length ? ` · ${plural(a.photos.length, 'photo')}` : ''}</div>${a.complete ? '' : `<div class="neg small">Not finished. ${esc(a.problem)}</div>`}</div>
         <div class="row"><button data-action="updateArea" data-id="${esc(a.id)}">${a.complete ? 'Update' : 'Finish'}</button><button class="danger" data-action="deleteArea" data-id="${esc(a.id)}">Delete</button></div>
       </div>`).join('') || '<p class="muted">No areas saved on this device yet.</p>'}
     </section>`;
